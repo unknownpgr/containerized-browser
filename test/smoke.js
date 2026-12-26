@@ -131,6 +131,15 @@ async function test() {
   assert.equal(local.data.ok,false);
   await api(204,'DELETE',management + '/' + second.id,human);
   if (process.env.BROWSER_ISOLATION === 'landlock') {
+    const launching = (await api(201,'POST',management,manager,{name:'Launching'})).data;
+    const firstRequest = fetch(base + '/actions', { method:'POST', headers:bearer(launching.token),
+      body:'{"action":"wait","ms":9000}' }).then(r => r.status, () => 0);
+    for (let i = 0; i < 100 && !fs.existsSync('/tmp/cb/' + launching.id); i++) await sleep(10);
+    assert(fs.existsSync('/tmp/cb/' + launching.id));
+    await api(204,'DELETE',management + '/' + launching.id,manager);
+    assert.notEqual(await firstRequest,200);
+    assert(!fs.existsSync('/state/' + launching.id));
+    assert(!fs.existsSync('/tmp/cb/' + launching.id));
     // A shared PID namespace lacks kernel teardown when the engine exits.
     for (const pid of fs.readdirSync('/proc').filter(p => /^\d+$/.test(p))) {
       let name;

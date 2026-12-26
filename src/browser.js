@@ -28,21 +28,36 @@ const TASKBAR = 40;
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Xvfb -terminate exits when its last client disconnects. Hold one authenticated
+// connection across the short-lived xprop client and Chrome startup. The engine
+// closing its descriptors then releases the display without a process signal.
+async function holdDisplay(socket, protocol, cookie) {
+  const client = net.connect(socket);
+  // X11 little-endian setup request, protocol 11.0, padded to four bytes.
+  const header = Buffer.from([108, 0, 11, 0, 0, 0, protocol.length, 0, cookie.length, 0, 0, 0]);
+  client.write(Buffer.concat([header, protocol, Buffer.alloc((4 - protocol.length % 4) % 4), cookie]));
+  const [reply] = await once(client, 'data');
+  if (reply[0] !== 1) throw Error('X display authorization failed');
+  client.on('error', () => client.destroy());
+}
+
 async function startDisplay() {
   const socket = '/tmp/.X11-unix/X' + DISPLAY.slice(1);
   // after `docker restart` the previous server's lock and socket are still here
   for (const f of [`/tmp/.X${DISPLAY.slice(1)}-lock`, socket]) fs.rmSync(f, { force: true });
-  // -noreset: keep the root window's properties (the work area set below) when
-  // the last X client disconnects
-  const args = [DISPLAY, '-screen', '0', `${WIDTH}x${HEIGHT}x24`, '-nolisten', 'tcp', '-noreset'];
+  const args = [DISPLAY, '-screen', '0', `${WIDTH}x${HEIGHT}x24`, '-nolisten', 'tcp',
+    landlock ? '-terminate' : '-noreset'];
+  const protocol = Buffer.from('MIT-MAGIC-COOKIE-1');
+  let cookie;
   if (landlock) {
     // X11 FamilyWild entry with a token-private MIT-MAGIC-COOKIE-1 secret.
     fs.mkdirSync(process.env.HOME + '/desktop', { mode: 0o700 });
     process.env.XAUTHORITY = process.env.HOME + '/desktop/.Xauthority';
     const field = bytes => Buffer.concat([Buffer.from([0, bytes.length]), bytes]);
+    cookie = crypto.randomBytes(16);
     fs.writeFileSync(process.env.XAUTHORITY, Buffer.concat([
       Buffer.from([255, 255]), field(Buffer.alloc(0)), field(Buffer.from(DISPLAY.slice(1))),
-      field(Buffer.from('MIT-MAGIC-COOKIE-1')), field(crypto.randomBytes(16))
+      field(protocol), field(cookie)
     ]), { mode: 0o600 });
     args.push('-auth', process.env.XAUTHORITY);
   }
@@ -61,6 +76,14 @@ async function startDisplay() {
   const workArea = `0, 0, ${WIDTH}, ${HEIGHT - TASKBAR}`;
   // The socket can exist briefly before the X server accepts connections.
   for (let attempt = 0; attempt < 20; attempt++) {
+    if (cookie) {
+      try { await holdDisplay(socket, protocol, cookie); cookie = null; }
+      catch (e) {
+        if (!['ECONNREFUSED', 'ENOENT'].includes(e.code)) throw e;
+        await sleep(100);
+        continue;
+      }
+    }
     const ready = await new Promise(resolve => execFile('xprop',
       ['-display', DISPLAY, '-root', '-f', '_NET_WORKAREA', '32c', '-set', '_NET_WORKAREA', workArea],
       { timeout: 1000 }, e => resolve(!e)));
@@ -116,7 +139,6 @@ function launchChrome(proxyPort) {
     if (!/:ERROR:dbus\//.test(line)) process.stderr.write(line + '\n');
   });
   proc.on('exit', (code) => {
-    if (closing) return;
     log(`chrome exited (${code}) — shutting down hub`);
     process.exit(code ?? 1);
   });
@@ -458,7 +480,7 @@ const actions = createActions({
   getPage, pages: allPages, idOf: targetIdOf, choose: p => { currentPage = p; syncAgentTab(); }
 });
 const authorized = req => req.headers['x-generation'] === process.env.GENERATION;
-let busy = false, closing = false, chrome;
+let busy = false, closing = false, closeRequested = false;
 const server = http.createServer(async (req, res) => {
   let timeout;
   try {
@@ -467,7 +489,11 @@ const server = http.createServer(async (req, res) => {
     busy = true;
     process.send({ busy: true });
     // A timed out action may still be running in Chrome. Retire this engine.
-    timeout = setTimeout(() => process.exit(1), 35000);
+    timeout = setTimeout(() => {
+      if (!landlock) process.exit(1);
+      process.send({ timedOut: true });
+      process.emit('SIGTERM');
+    }, 35000);
     await actions.handle(req, res);
   } catch (e) { error(res, e); }
   finally {
@@ -485,15 +511,20 @@ server.on('upgrade', (req, socket, head) => {
 });
 
 process.on('message', m => {
-  if (m.erase) process.exit(0); // The launcher reaps the browser process tree.
+  if (m.erase && !landlock) process.exit(0); // PID namespace teardown.
   if (m.stop) process.emit('SIGTERM');
 });
+function closeChrome() {
+  if (closeRequested) return;
+  closeRequested = true;
+  castCdp.ready.then(() => castCdp.send('Browser.close')).catch(() => process.exit(1));
+}
 process.once('SIGTERM', () => {
   closing = true;
   server.close();
-  if (!chrome || !castCdp) return process.exit(1);
-  chrome.once('exit', code => process.exit(code ?? 1));
-  castCdp.send('Browser.close').catch(() => chrome.kill());
+  // Revocation can race first launch. Finish connecting before asking Chrome
+  // to exit, even when the runtime prohibits signaling child processes.
+  if (castCdp) closeChrome();
 });
 
 let stage = 'display';
@@ -502,12 +533,15 @@ let stage = 'display';
   local.listen(landlock ? 0 : 9070, '127.0.0.1');
   await once(local, 'listening');
   await startDisplay();
+  if (closing) return process.exit(0);
   stage = 'chrome';
-  chrome = launchChrome(local.address().port);
+  launchChrome(local.address().port);
   await waitForChrome();
   stage = 'controller';
   await startScreencaster();
+  if (closing) return closeChrome();
   await startController();
+  if (closing) return;
   stage = 'socket';
   await listen(server, process.env.HOME + '/browser.sock');
   process.send({ ready: true });

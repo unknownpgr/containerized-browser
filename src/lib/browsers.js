@@ -17,7 +17,6 @@ const mode = process.env.BROWSER_ISOLATION || 'namespace';
 if (!['namespace', 'landlock'].includes(mode)) throw Error('Invalid BROWSER_ISOLATION');
 const landlock = mode === 'landlock';
 const launcher = landlock ? '/app/guard' : 'unshare';
-const terminate = child => child.kill(landlock ? 'SIGTERM' : 'SIGKILL');
 const namespace = ['-cnipf', '--keep-caps', '--kill-child', '/app/loopback'];
 const persistent = r => '/state/' + r.id;
 const temp = r => '/tmp/cb/' + r.id;
@@ -67,7 +66,7 @@ async function stop(record, erase) {
     if (!engine.stopping) {
       engine.stopping = true;
       engine.egress.close();
-      const timeout = setTimeout(() => terminate(engine.child), 6000);
+      const timeout = setTimeout(engine.terminate, 6000);
       if (engine.child.connected) engine.child.send({ stop: true, erase }, () => {});
       await engine.done;
       clearTimeout(timeout);
@@ -112,8 +111,24 @@ async function start(record) {
   child.stderr.resume();
   const engine = { child, egress, display, last: Date.now(), watching: 0, stopping: false };
   engines.set(record.id, engine);
+  // Some runtime policies deny even signals between processes of the same UID.
+  // Never report erasure or reuse a slot if descendants could still be alive.
+  let watchdog;
+  function requireExit() {
+    if (!landlock || watchdog || engines.get(record.id) !== engine) return;
+    watchdog = setTimeout(() => {
+      console.error('Browser could not be stopped safely. Exiting for container cleanup.');
+      process.exit(1);
+    }, 6000);
+  }
+  engine.terminate = () => {
+    if (engines.get(record.id) !== engine) return;
+    requireExit();
+    child.kill(landlock ? 'SIGTERM' : 'SIGKILL');
+  };
   engine.done = new Promise(resolve => {
     function clean() {
+      clearTimeout(watchdog);
       if (engines.get(record.id) === engine) {
         egress.close();
         engines.delete(record.id);
@@ -126,11 +141,17 @@ async function start(record) {
       resolve();
     }
     child.once('exit', clean);
-    child.once('error', () => child.pid ? terminate(child) : clean());
+    child.once('disconnect', requireExit);
+    child.on('error', e => {
+      if (!child.pid) clean();
+      else if (e.syscall !== 'kill') engine.terminate();
+      else requireExit();
+    });
   });
   engine.ready = Promise.all([egress.ready, new Promise((resolve, reject) => {
-    const timer = setTimeout(() => terminate(child), 25000);
+    const timer = setTimeout(engine.terminate, 25000);
     child.on('message', m => {
+      if (m.timedOut) requireExit();
       if (['display','chrome','controller','socket'].includes(m.failed)) console.error('Browser startup failed during', m.failed);
       if (m.ready) { clearTimeout(timer); resolve(); }
       if ('watching' in m) engine.watching = m.watching;
@@ -140,7 +161,7 @@ async function start(record) {
       clearTimeout(timer);
       reject(Error('Chrome failed to start'));
     });
-  })]).catch(e => { terminate(child); throw e; });
+  })]).catch(e => { engine.terminate(); throw e; });
   await engine.ready;
   if (!active(record)) fail(403, 'Inactive token');
 }

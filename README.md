@@ -72,7 +72,13 @@ In this mode a launcher confines Chrome's file access to selected system
 paths, its own profile and temporary directory. It restricts signals, scopes
 abstract Unix sockets, and limits TCP binds and connections to the assigned
 debugging and proxy ports respectively. Each display requires its own X11
-cookie. The launcher reaps orphaned processes when the engine exits.
+cookie. The engine closes Chrome over its control connection and releases
+the X display when shutting down. This also works when process signals are
+restricted. The launcher reaps orphaned processes. If a stuck process cannot
+be stopped, the gateway exits to let the runtime clean up the container.
+Use a restart policy. A restart interrupts other live sessions and resumes
+pending deletions from the state volume.
+
 Landlock filters TCP ports only, leaving destination IPs and UDP outside
 these rules. Enforce network policy for DNS and public HTTP/HTTPS egress,
 block private destinations, and expose only the gateway. The launcher
@@ -99,7 +105,7 @@ docker run -d --name cb --init --read-only --tmpfs /tmp:size=1g \
   --security-opt seccomp=./src/lib/chrome-seccomp.json \
   --memory=5g --cpus=4 --pids-limit=1024 \
   -p 127.0.0.1:8080:8080 -v cb-state:/state \
-  -e AUTH_PASSWORD -e MANAGEMENT_KEY unknownpgr/containerized-browser:v11
+  -e AUTH_PASSWORD -e MANAGEMENT_KEY unknownpgr/containerized-browser:v12
 ~~~
 
 Keep the operator credentials private. The service never logs them. If you
@@ -248,6 +254,7 @@ it in the docs. See [AGENTS.md](./AGENTS.md) for the release procedure.
 
 | version | date | changes |
 |---------|------------|---------|
+| v12 | 2026-12-26 | Fixed Landlock mode shutdown on runtimes that restrict process signals. Token revocation now closes Chrome and releases its display even during startup. |
 | v11 | 2026-12-26 | Added opt-in `BROWSER_ISOLATION=landlock` for Linux runtimes that prohibit user namespaces. It requires Landlock ABI 6 and disables Chrome's native sandbox. The default namespace mode is unchanged. |
 | v10 | 2026-12-26 | Removed the bundled Kubernetes manifest. The single-container runtime and deployment requirements are unchanged. |
 | v9 | 2026-12-26 | Consolidated the Chrome base and service builds in the root Dockerfile. Use `--target chrome-base` to build the base separately. Ordinary builds still use the pinned Chrome 158.0.8127.36 image. |
