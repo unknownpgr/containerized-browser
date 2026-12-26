@@ -69,17 +69,14 @@
 <body>
   <main class="card">
     <h1>containerized-browser</h1>
-    <p class="sub">Enter the password to watch this container's browser.</p>
+    <p class="sub">Sign in to manage tokens and watch browsers.</p>
     <form id="form" novalidate>
       <label for="pw">Password</label>
       <input id="pw" name="password" type="password" autocomplete="current-password" autofocus required />
       <p class="err" id="err" role="alert" hidden></p>
       <button id="go" type="submit">Sign in</button>
     </form>
-    <p class="hint">
-      Unless it was set with <code>-e AUTH_PASSWORD</code>, find it in the
-      container's log, on the line starting with <code>AUTH_PASSWORD=</code>
-    </p>
+    <p class="hint">Use the dashboard password. Agent tokens and management keys cannot sign in here.</p>
   </main>
 <script>
 (() => {

@@ -1,3 +1,6 @@
 {
-  "CommandLineFlagSecurityWarningsEnabled": false
+  "URLBlocklist": ["file://*", "chrome://*", "devtools://*", "view-source:*"],
+  "PasswordManagerEnabled": false,
+  "AutofillCreditCardEnabled": false,
+  "AutofillAddressEnabled": false
 }

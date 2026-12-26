@@ -1,11 +1,11 @@
 # Working on this repo
 
-containerized-browser is one container: desktop Google Chrome on a virtual screen
-(Xvfb) plus a Node hub
-(`server.js`) that exposes `/exec`, `/session`, `/cdp`, a live viewer at `/`
-(`public/index.html`, behind the sign-in page `public/login.html`) and the
-agent manual at `/guide` (`GUIDE.md`). README.md
-explains the design.
+containerized-browser runs in one container. The Node gateway
+(`server.js`) exposes a dashboard (`public/index.html`), a read-only viewer
+(`public/view.html`), token management, `/actions`, `/files`, `/session` and the
+manual at `/guide` (`GUIDE.md`). Each agent token owns one profile. The gateway
+starts desktop Chrome, Xvfb and Patchright in a per-token process
+(`browser.js`). See README.md for the design and Kubernetes requirements.
 
 ## Development procedure
 
@@ -17,10 +17,10 @@ four have happened.
    - bumps the version by one (`version.txt`: N → N+1),
    - builds the image from the working tree with `vN+1` baked in,
    - smoke-tests that exact image (reported version, auth, sign-in, viewer,
-     `/exec`, a non-headless user agent),
+     `/actions`, token isolation, revocation and a non-headless user agent),
    - pushes `unknownpgr/containerized-browser:vN+1` and `:latest`,
    - re-pins the image tag in the `docker run` commands of BOOTSTRAP.md and
-     README.md to `vN+1`.
+     README.md, plus the Deployment image in kubernetes.yaml, to `vN+1`.
 3. **Add a release note**: a new row at the top of the "Release notes" table
    in README.md with the version, the date and the user-visible changes.
 4. **Commit and push**: commit everything (code, docs, `version.txt`,
@@ -29,13 +29,14 @@ four have happened.
 
 The image is built from the working tree in step 2, so don't release with
 unrelated uncommitted edits in anything the image copies (`Dockerfile`,
-`package.json`, `package-lock.json`, `server.js`, `GUIDE.md`, `public/`,
+`package.json`, `package-lock.json`, `server.js`, `browser.js`, `lib/`,
+`GUIDE.md`, `public/`,
 `chrome-policies.json`).
 
 To try a change before releasing, build and run it locally instead:
 
 ```bash
-docker build -t cb-dev . && docker run --rm -p 8080:8080 -e AUTH_PASSWORD=dev cb-dev
+docker build -t cb-dev . && scripts/smoke.sh cb-dev dev
 ```
 
 A local build like this reports its version as `dev`.
@@ -91,7 +92,8 @@ installed once into a base image, not on every build:
   fetched. Pinning also means BOOTSTRAP.md on `main` always describes the
   image it launches. The release script rewrites every
   `unknownpgr/containerized-browser:<latest|vN>` in BOOTSTRAP.md and
-  README.md, so when a doc mentions another tag in passing, write it without
+  README.md and updates kubernetes.yaml. When mentioning another tag in
+  passing, write it without
   the image name (e.g. "`:0.1.0`"). GUIDE.md ships inside the image, so it is
   always the matching version and names no tag.
 - The version is baked into the image: `ARG VERSION` sets the `CB_VERSION`
@@ -105,8 +107,8 @@ installed once into a base image, not on every build:
 ## Docs: put each fact where its reader is
 
 - **BOOTSTRAP.md** is read by an agent *before* the container exists, fetched
-  from its raw GitHub URL on `main`. It covers pulling, running and picking
-  up the password.
+  from its raw GitHub URL on `main`. It covers startup, the dashboard
+  password and handing the agent a dedicated token.
 - **GUIDE.md** is served at `GET /guide` from inside the image and read
   *after* the container is running. It covers how to operate the container,
   with no pull, run or setup steps.

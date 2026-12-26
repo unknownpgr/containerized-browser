@@ -1,0 +1,6 @@
+chrome-seccomp.json adapts the seccomp profile from Microsoft Playwright
+https://github.com/microsoft/playwright/blob/main/utils/docker/seccomp_profile.json
+Copyright Microsoft Corporation. See Playwright-LICENSE.txt (Apache 2.0).
+Changes: Linux amd64 only, remove capabilities-based rules, disallow ptrace,
+setns, kernel keyring, io_uring and userfaultfd, allow chroot inside the
+sandbox namespace. Use with all outer capabilities dropped.

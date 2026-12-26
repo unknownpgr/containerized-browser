@@ -1,217 +1,241 @@
 # containerized-browser
 
-A **human-observable, isolated Chromium in a container** that an LLM agent drives
-over a tiny HTTP surface — and that a human watches **live** in a read-only web
-viewer. The point: explore a website by talking to the agent, then have the agent
-hand you a **standalone script** that reproduces what you just did.
+Run several independent desktop Chrome profiles in **one container**. Each agent
+gets a bearer token for one browser. Operators create tokens and watch tabs
+live in the read-only viewer. A management agent can provision browsers through
+the same REST API with a separate key.
 
-```
- Agent (Claude Code, host shell)
-   │  POST /exec  (JS in → JSON,  ┌───────────────────────────────────┐
-   │     or raw bytes for a    ──►│  one container, one port (8080)   │
-   │     screenshot/pdf Buffer)   │                                   │
-   │  GET  /session  (codify)  ──►│   Chrome (desktop) + Playwright   │
-   │  GET  /guide  (self-doc)  ──►│   + hub + live screencast viewer  │
- You (browser)  GET / ───────────►└───────────────────────────────────┘
-        live read-only view
-```
+## How it works
 
-## Point an agent at it
+~~~text
+Dashboard login ────┐
+Management key ─────┼── Node gateway, port 8080 ── token registry
+Agent bearer token ─┘      │
+                           ├── A • Chrome + Xvfb + Patchright • profile A
+                           └── B • Chrome + Xvfb + Patchright • profile B
+                                   │
+                              Egress proxy ── public HTTP/HTTPS
+~~~
 
-On a machine that has only `docker` and an agent CLI (e.g. Claude Code), give the
-agent this one URL and ask it to follow it:
+The gateway starts a private browser process on first use or live view. Each
+has its own user, PID, IPC and network namespaces, X display, Chrome data
+directory, CDP loopback endpoint and Unix sockets. Linux namespaces are set
+up by unprivileged unshare and a small helper which enables loopback and drops
+its namespace capabilities before starting Node. Chrome runs headful with its
+sandbox enabled. Patchright controls tabs. An independent CDP client streams
+only the tabs the operator watches. Closing a viewer leaves the task running.
 
-```
-https://raw.githubusercontent.com/unknownpgr/containerized-browser/main/BOOTSTRAP.md
-```
+The container uses no Kubernetes API, service account token, Docker socket,
+host path, or privileged sidecar. The application never creates pods. Operators
+can issue more tokens than the number of concurrently active Chrome processes.
+The default is 100 tokens, three active browsers and a 15-minute idle timeout.
 
-The agent pulls the image, runs it on port 8080, reads `GET /guide` from the
-running container, tells you how to watch (<http://localhost:8080/>), and starts
-driving the browser for you. No other setup.
+**Security boundary.** All profiles share the outer container, filesystem UID,
+kernel and resource limits. These controls separate normal browser activity
+and limit network access. A compromised native process could still affect
+other profiles. Use separate deployments for mutually hostile tenants. A site
+may correlate visits by external IP. Enabling page JavaScript gives that token
+access to data and actions available to scripts on signed-in pages.
 
-## Why it's shaped this way
+## Upgrade from v5
 
-This design is the endpoint of a few deliberate decisions:
+This release breaks the shared-password protocol. Create a fresh dashboard
+password and issue a token per agent. The old password cookie, Basic auth,
+URL tokens, POST /exec and external /cdp connections are gone. Convert scripts
+to the [action API](./GUIDE.md) and keep control flow in your client. Review
+old credentials and replace them if previously shared or printed in logs.
+Use a new state volume. Existing running Chrome sessions are not migrated.
 
-1. **The agent can't "run Playwright" — it runs shell commands and reads text.**
-   So instead of shipping a client library to the host, we put Playwright
-   *inside* the container and expose a **"code in, JSON out"** surface
-   (`POST /exec`). The agent drives the browser with nothing but `curl`.
+## Kubernetes
 
-2. **Zero host dependencies, zero project files.** Because driving is just HTTP,
-   the user needs no npm package, no `playwright-core`, no init step that writes
-   a `CLAUDE.md` into their repo (which would clobber an existing one or force a
-   throwaway project). You can use this as a dev tool from *any* directory.
+[kubernetes.yaml](./kubernetes.yaml) defines a single-replica Deployment with
+one application container, a ClusterIP Service and a 10 GiB ReadWriteOnce
+PVC. Recreate strategy keeps one writer on the volume. Keep replicas at one.
+Choose a storage class supporting fsGroup 1000 and POSIX file operations.
 
-3. **The container is self-describing.** Operating instructions live *in the
-   image* and are served at `GET /guide`. The only thing a user shares is a URL
-   to [`BOOTSTRAP.md`](./BOOTSTRAP.md): "pull this container, run it on port 8080,
-   then `curl /guide` and follow it." The agent figures out the rest.
+1. Use Linux amd64 nodes that allow unprivileged user namespaces. Install
+   [lib/chrome-seccomp.json](./lib/chrome-seccomp.json) as chrome-seccomp.json
+   under the kubelet seccomp profile root on each eligible node (normally
+   /var/lib/kubelet/seccomp). This is an operator setup step. The pod runs as
+   UID 1000 with a read-only root, no added capabilities, no privilege escalation
+   and no mounted service account token. If a cluster's RuntimeDefault already
+   permits the required namespace and Chrome sandbox calls, that profile can
+   be tested instead. A blocked namespace check prevents the service starting.
+   See [Kubernetes seccomp profiles](https://kubernetes.io/docs/reference/node/seccomp/).
+2. Create a Secret named browser-auth with a password field and an optional
+   management-key. The following example reads two files outside this repository.
+   Set AUTH_FILE and KEY_FILE to paths containing the raw values without final
+   newlines. Use your normal secret-management workflow in production.
+3. Apply the manifest and forward the internal port for local access.
 
-4. **Explore and codify share the same primitives.** Every successful `/exec`
-   snippet is Playwright code *and* is recorded. "Make this a script" then
-   renders the recording (`GET /session`) into a standalone `playwright-core`
-   file that assumes the container is running at a host:port.
+~~~bash
+kubectl create secret generic browser-auth \
+  --from-file=password="$AUTH_FILE" --from-file=management-key="$KEY_FILE"
+kubectl apply -f kubernetes.yaml
+kubectl rollout status deployment/containerized-browser
+kubectl port-forward service/containerized-browser 8080:8080
+~~~
 
-5. **Humans watch the live page instead of one-off screenshots.** A second,
-   independent CDP client screencasts the browser's tabs to the viewer at `/` —
-   by default the tab the agent is driving, but the human can pin any open tab
-   or watch all of them side by side. The agent and the viewer operate
-   independently (CDP allows multiple clients on one Chrome).
+Open http://127.0.0.1:8080/ and sign in. Inside the cluster a client can use
+http://containerized-browser:8080 with an Authorization header on a trusted
+network. For remote access use a dedicated TLS origin, set PUBLIC_ORIGIN to
+that exact HTTPS origin and preserve Host and WebSocket upgrades. Protect
+the dashboard and management routes at ingress, set request limits and
+restrict egress at the network layer as well. The supplied Service is internal.
+Deleting the PVC destroys all remaining profiles and tokens.
 
-6. **Sites see an ordinary desktop browser.** Many sites turn headless or
-   automated browsers away. So the browser is Google Chrome, the one most
-   people use, and it is not run with `--headless`: it is a normal window,
-   maximized on a virtual 1920×1080 screen (Xvfb) above a taskbar-sized strip,
-   with a mouse, scrollbars and WebGL. The driver is
-   [Patchright](https://github.com/Kaliiiiiiiiii-Vinyzu/patchright), a drop-in
-   Playwright fork that leaves out the CDP calls (`Runtime.enable`) that let a
-   page notice it is being automated. The screencast uses only the Page domain,
-   which pages can't observe. Time zone and language follow `TZ` and `LANG`.
+## Docker
 
-## Quick start
+The same Linux namespace and seccomp requirements apply. From this repository
+run the following after setting the two credentials in your shell or through
+a secret manager. The password must have at least 12 characters. Use a separate
+high-entropy key of at least 32 characters. Omit MANAGEMENT_KEY to disable
+key-based management.
 
-Pull and run the published image (no build needed):
+~~~bash
+export AUTH_PASSWORD="$(openssl rand -hex 24)"
+export MANAGEMENT_KEY="$(openssl rand -hex 32)"
+docker run -d --name cb --init --read-only --tmpfs /tmp:size=1g \
+  --cap-drop ALL --security-opt no-new-privileges \
+  --security-opt seccomp=./lib/chrome-seccomp.json \
+  --memory=5g --cpus=4 --pids-limit=1024 \
+  -p 127.0.0.1:8080:8080 -v cb-state:/state \
+  -e AUTH_PASSWORD -e MANAGEMENT_KEY unknownpgr/containerized-browser:v6
+~~~
 
-```bash
-docker run --rm -d -p 8080:8080 --name cb unknownpgr/containerized-browser:v5
-```
+Keep the operator credentials private. The service never logs them. If you
+only have the image, [BOOTSTRAP.md](./BOOTSTRAP.md) shows how to extract the
+profile. The version is visible in the boot log, GET /version, the dashboard,
+the live viewer and the image's org.opencontainers.image.version label.
 
-The tag is the current release (see [Versions](#versions)). `:latest` also
-exists, but `docker run` silently reuses a stale cached `:latest` instead of
-pulling the new one.
+## Credentials and lifecycle
 
-To make the browser match your own desktop's time zone and language, add them
-before the image name, e.g. `-e TZ=Asia/Seoul -e LANG=ko_KR.UTF-8`. The default
-is UTC and US English.
+| Credential | Allowed operations |
+|---|---|
+| Dashboard password | POST /login sets a random eight-hour HttpOnly, SameSite=Strict session cookie. The session allows token management, read-only live views and logout. |
+| Management key | Bearer access to /management/tokens and GET /version. Can issue new agent tokens. Cannot read their existing secrets, view streams or operate browsers directly. |
+| Agent token | Bearer access to its own /actions, /session, /session/reset, /files and GET /version. |
+| Public | GET /guide and the sign-in form. |
 
-Or build from source:
+The dashboard shows each browser's name and status. Select **New agent token**,
+then copy the secret immediately. Only its SHA-256 digest is stored. The server
+chooses the browser from the authenticated token. Clients never supply a
+profile path or choose a different browser by ID. A live view follows the
+agent's current tab and also offers pinning and a grid of all tabs.
 
-```bash
-docker build -t containerized-browser .
-docker run --rm -d -p 8080:8080 --name cb containerized-browser
-```
+- **Idle** stops Chrome after inactivity without viewers. Persistent site
+  data, history and the token remain in /state. Tab IDs, open connections and
+  in-memory files expire. Session-only cookies follow Chrome's normal lifetime.
+- **Reset** stops the browser and erases its profile, files and action history.
+  The same credential opens a fresh profile on next use.
+- **Revoke** immediately invalidates the token, interrupts requests, disconnects
+  viewers and shuts down its proxy and browser processes. The API acknowledges
+  deletion after removing the profile, temporary directory and registry entry.
+  Interrupted cleanup is retried, including on restart. This is filesystem
+  deletion. External backups, storage snapshots and data already sent to
+  clients or websites have their own retention policies.
 
-- **Watch:** open <http://localhost:8080/>
-- **Agent guide:** `curl -s localhost:8080/guide`
-- **Drive it:**
+## REST management API
 
-  ```bash
-  curl -s -X POST localhost:8080/exec --data-binary @- <<'JS'
-  await page.goto('https://example.com', { waitUntil: 'domcontentloaded' });
-  return await page.title();
-  JS
-  ```
+Use a management key as a bearer token. The dashboard uses the same endpoints
+with its session cookie. A management key is highly privileged because it can
+mint tokens, reset profiles and permanently delete them.
 
-## HTTP surface
+| Method | Path | Success |
+|---|---|---|
+| GET | /management/tokens | 200 with capacity, concurrent browser limit and tokens |
+| POST | /management/tokens | 201 with id, name, createdAt, evaluate and the one-time token |
+| GET | /management/tokens/{id} | 200 with metadata and status |
+| POST | /management/tokens/{id}/reset | 204 once the old profile is erased |
+| DELETE | /management/tokens/{id} | 204 once revoked and erased |
 
-| method | path             | purpose                                          |
-|--------|------------------|--------------------------------------------------|
-| GET    | `/`              | live read-only screencast viewer                 |
-| GET    | `/guide`         | agent operating manual (served from the image)   |
-| POST   | `/exec`          | run async JS with `{ page, context, browser, log }`; JSON result, or raw bytes if the snippet returns a Buffer (e.g. `page.screenshot()`, `page.pdf()`) |
-| GET    | `/session`       | recorded successful snippets, in order (for codify) |
-| POST   | `/session/reset` | clear the recording                              |
-| GET    | `/version`       | the running release, e.g. `{"version":"v1"}`     |
-| POST   | `/login`         | sign-in page's form post (`password=…`): sets the auth cookie |
-| GET    | `/cdp`           | raw CDP endpoint for an external Playwright       |
-| WS     | `/stream`        | viewer feed: tab list + JPEG frames of the tabs it watches |
+~~~bash
+CB_URL=http://127.0.0.1:8080
+curl -fsS "$CB_URL/management/tokens" \
+  -H "Authorization: Bearer $MANAGEMENT_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Research","evaluate":false}'
+~~~
 
-All paths require the password (see [Auth](#auth)) **except `/guide`**, which is
-public so an agent can read it before it has the secret, and `/login`. A
-browser that opens any other page without the password gets the sign-in page
-instead.
+Store the returned token securely and give only that secret and the URL to
+the designated agent. Keep the separate id for administration. Subsequent
+reads never return the secret. With ID set to the returned id:
 
-## Knobs (env vars)
+~~~bash
+curl -fsS "$CB_URL/management/tokens/$ID" -H "Authorization: Bearer $MANAGEMENT_KEY"
+curl -fsS -X POST "$CB_URL/management/tokens/$ID/reset" -H "Authorization: Bearer $MANAGEMENT_KEY"
+curl -fsS -X DELETE "$CB_URL/management/tokens/$ID" -H "Authorization: Bearer $MANAGEMENT_KEY"
+~~~
 
-| var | default | meaning |
-|-----|---------|---------|
-| `AUTH_PASSWORD` | *(auto-generated, printed to logs)* | shared secret guarding the whole surface — viewer password **and** agent token |
-| `PORT` | `8080` | hub / viewer / api / cdp port |
-| `VIEW_WIDTH` `VIEW_HEIGHT` | `1920` `1080` | virtual screen size; the browser window is maximized on it above a 40px taskbar strip. Also the screencast's max size |
-| `VIEW_QUALITY` | `60` | screencast JPEG quality (1–100) |
-| `TZ` | `UTC` | the browser's time zone, e.g. `Asia/Seoul` |
-| `LANG` | *(US English)* | the browser's language: UI, `navigator.languages`, `Accept-Language` and `Intl`, e.g. `ko_KR.UTF-8` |
-| `HEADLESS` | *(off)* | `1` runs Chrome with `--headless` as before v4, with no virtual screen. Sites can tell |
-| `CHROME_ARGS` | *(none)* | extra Chrome command-line flags, space-separated |
-| `CHROME_BIN` | `/usr/bin/google-chrome` | browser binary path |
+Names are required (1–64 characters). Page JavaScript is off by default.
+Missing credentials return 401, insufficient permissions 403, unknown IDs 404,
+capacity or in-progress conflicts 409 and rate limits 429. If a cleanup request
+fails, check the resource before retrying. A pending token remains unusable.
 
-## Auth
+## Browser API
 
-Every endpoint — the viewer, `/exec`, `/session`, `/cdp` — is guarded by a single
-shared secret:
+Send one JSON command or a batch. This request assumes CB_TOKEN is an agent
+credential. See [GUIDE.md](./GUIDE.md) for the full command list, file transfer,
+action recording and script examples. GET /guide serves the matching manual.
 
-- Set it yourself: `docker run ... -e AUTH_PASSWORD=hunter2 ...`
-- Or leave it unset and the container **mints a random one and prints it to its
-  logs** at startup (`docker logs cb`), so the surface is never silently open.
+~~~bash
+curl -fsS "$CB_URL/actions" -H "Authorization: Bearer $CB_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '[{"action":"goto","url":"https://example.com/"},{"action":"title"}]'
+~~~
 
-The same secret works two ways:
+## Configuration and limits
 
-- **Human (viewer):** open `/` in a browser; it shows a sign-in page that asks
-  for the secret. Signing in sets a cookie for the rest of the browser session.
-- **Agent (curl / Playwright):** send `Authorization: Bearer <secret>` (or append
-  `?token=<secret>`). Example:
+| Variable | Default | Use |
+|---|---|---|
+| AUTH_PASSWORD | required | Dashboard login only |
+| MANAGEMENT_KEY | disabled | Separate REST management key |
+| PUBLIC_ORIGIN | loopback HTTP | Exact HTTPS dashboard origin without trailing slash. Enables Secure cookies. |
+| MAX_TOKENS | 100 | Maximum saved profiles, up to 10000 |
+| MAX_BROWSERS | 3 | Maximum simultaneous Chrome processes, up to 100. Size the container accordingly. |
+| IDLE_SECONDS | 900 | Idle shutdown interval, 1–86400 seconds |
+| EGRESS_ALLOW_HOSTS | unset | Comma-separated exact DNS names. Set this for a restricted destination set. |
+| EGRESS_DENY | unset | Additional IPv4 CIDRs such as your publicly routed infrastructure |
+| VIEW_WIDTH, VIEW_HEIGHT | 1920, 1080 | Virtual screen dimensions |
+| VIEW_QUALITY | 60 | JPEG quality |
+| TZ, LANG | UTC, C.UTF-8 | Browser timezone and locale |
 
-  ```bash
-  curl -s -H "Authorization: Bearer $AUTH_PASSWORD" \
-    -X POST localhost:8080/exec --data-binary 'return await page.title()'
-  ```
+Each browser namespace has only loopback. A local bridge uses a private Unix
+socket to reach the egress proxy. The proxy accepts HTTP on 80 and CONNECT
+on 443, resolves A records, rejects non-public addresses and connects to a
+validated numeric IP. IPv6, arbitrary ports and direct UDP are unavailable.
+A host allowlist restricts proxy destinations, not application traffic inside
+an encrypted tunnel. Add your own public infrastructure to EGRESS_DENY.
+Use external controls for bandwidth, abusive traffic and stronger isolation.
 
-## Notes & limits
+A browser accepts one request at a time. Login is limited to 15 attempts per
+minute per peer address, management to 240 requests per minute per instance,
+and agent calls to 120 per minute per token. Up to 16 viewers can connect.
+Use an ingress limit appropriate to your deployment, particularly when
+multiple users share a proxy address. The limits on memory, CPU and disk
+apply to the whole container. Monitor the persistent volume and keep free
+space available for registry updates and Chrome profiles.
 
-- **Dev tool, not production.** `/exec` evaluates arbitrary JavaScript; keep the
-  password secret, bind the container to localhost and don't point it at
-  untrusted pages. `--no-sandbox` is used (runs as root in the container); a
-  Chrome policy (`chrome-policies.json`) hides the warning bar it would show.
-- **Newest page wins.** When a click opens a new tab, the controller's `page`
-  follows it.
-- **Every tab is watchable.** The page fills the viewer window. A small panel
-  floating at the bottom lists all open tabs, with the agent's tab marked; it
-  fades out while the mouse is idle and comes back when the mouse moves. By
-  default the viewer follows the agent's tab; click any tab to pin it, or
-  **All tabs** for a live grid. A viewer that joins gets the current
-  frame right away, even if the page is static. Only tabs that someone is
-  watching are screencast.
-- **Fonts.** Latin, CJK (Korean/Japanese/Chinese, via Noto CJK) and color emoji
-  are bundled. Other scripts (e.g. Arabic, Thai) may render as tofu (□).
-- **What still differs from a desktop.** WebGL renders in software (Mesa
-  llvmpipe), as on a machine without a GPU driver. There are no audio devices.
-  And a site may still show a CAPTCHA because of the network's reputation; the
-  viewer is read-only, so it can't be solved there.
-- **Google Chrome is redistributed.** The image (and its base image) contain
-  Google Chrome, which is proprietary software under Google's terms.
-- **Agent API differences.** Because the driver is Patchright, `page.evaluate`
-  runs in an isolated world (it sees the DOM, not the page's own variables, unless
-  you pass `false` as its 4th argument) and `page.on('console')` never fires.
-  [GUIDE.md](./GUIDE.md) tells the agent.
-- **Frame-based, not video.** Fine for dev; swap to WebRTC if you need smooth
-  60fps.
-- No audio; the viewer is observation-only by design.
+## Development
 
-## Versions
+~~~bash
+npm ci
+npm test
+docker build -t cb-dev .
+scripts/smoke.sh cb-dev dev
+~~~
 
-Releases are numbered with plain increasing integers (`v1`, `v2`, …), because
-there is no major/minor/patch for an API server. Each one is published as the
-immutable image tag `:vN` and also moves `:latest`.
-
-To see which release a container is running, use any of these:
-
-- its log line `VERSION=vN` (`docker logs cb | grep '^VERSION='`)
-- `GET /version`
-- the viewer's floating panel
-- the `org.opencontainers.image.version` image label
-
-A local build reports `dev`. How a release is made is described in
-[AGENTS.md](./AGENTS.md).
-
-The browser is pinned as well. Every release builds on a base image,
-`unknownpgr/containerized-browser-base:chrome-<version>`, pinned by digest, so
-the Chrome version only changes in a release whose notes say so.
+[scripts/release.sh](./scripts/release.sh) builds and tests the versioned
+image before publishing and pinning it in the docs and manifest. Chrome and
+runtime system packages come from a base pinned by digest. The separate
+compiler stage only produces the namespace helper. See [AGENTS.md](./AGENTS.md)
+for versioning and release procedure.
 
 ## Release notes
 
 | version | date | changes |
 |---------|------------|---------|
+| v6 | 2026-12-26 | One container now serves separate token-owned Chrome profiles with a dashboard, live views and a management-key REST API. Revocation disconnects clients and erases browser state. Structured actions and optional in-page JavaScript replace server-side code execution and external CDP. Includes a single-pod Kubernetes manifest, sandboxed Chrome, filtered egress and a new seccomp requirement. See the upgrade guide above. |
 | v5 | 2026-11-19 | The browser is now Google Chrome 158.0.8127.36 (was Debian's Chromium 156), so sites see the "Google Chrome" brand that most real visitors have, and Widevine DRM is available. Chrome is frozen in a base image pinned by digest, so it only changes in a release that says so; npm dependencies are pinned exactly too. `CHROME_BIN` now defaults to `/usr/bin/google-chrome`. |
 | v4 | 2026-11-18 | Sites now see an ordinary desktop browser, so many that refused the headless one open normally. Chromium runs as a normal window on a virtual screen instead of `--headless`: no "HeadlessChrome" in the user agent, a real screen with a taskbar, mouse, scrollbars and WebGL. The driver is now Patchright, which hides automation from pages. Its API is Playwright's, except that `page.evaluate` runs in an isolated world (pass `false` as the 4th argument to reach page variables) and `page.on('console')` doesn't fire. The default screen is 1920×1080 (was 1280×800). `TZ` and `LANG` set the browser's time zone and language. `HEADLESS=1` restores the old mode, and `CHROME_ARGS` adds Chromium flags. Generated scripts should use `patchright-core` instead of `playwright-core`. |
 | v3 | 2026-11-17 | The viewer has its own sign-in page instead of the browser's native login prompt; a browser that opens any page without the password lands there, and returns to that page after signing in. New `POST /login`. If the container restarts with a different password, an open viewer goes back to the sign-in page by itself. Agents are unaffected: Bearer, `?token=` and `curl -u` all work as before. |

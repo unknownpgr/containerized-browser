@@ -5,11 +5,12 @@
   "private": true,
   "type": "commonjs",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test test/unit.js"
   },
   "dependencies": {
-    "http-proxy": "^1.18.1",
+    "ipaddr.js": "2.5.0",
     "patchright-core": "1.64.3",
-    "ws": "^8.18.0"
+    "ws": "8.21.0"
   }
 }

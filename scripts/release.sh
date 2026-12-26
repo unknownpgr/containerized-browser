@@ -5,7 +5,7 @@
 #
 # 1. reads the last released version N from version.txt and picks v(N+1)
 # 2. builds the image from the working tree with that version baked in
-# 3. smoke-tests the exact image (version reported, auth enforced, sign-in, /exec works,
+# 3. smoke-tests the exact image (version reported, auth enforced, sign-in, /actions, isolation,
 #    desktop Google Chrome rather than headless)
 # 4. pushes :v(N+1) and :latest, recording N+1 in version.txt
 # 5. re-pins the image tag in BOOTSTRAP.md / README.md run commands to v(N+1)
@@ -33,36 +33,7 @@ echo "==> building $IMAGE:$tag"
 docker build --load --build-arg VERSION="$tag" -t "$IMAGE:$tag" -t "$IMAGE:latest" .
 
 echo "==> smoke-testing $IMAGE:$tag"
-name="cb-release-smoke-$$"
-pass="smoke-$RANDOM$RANDOM"
-trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
-docker run -d --name "$name" -p 127.0.0.1::8080 -e AUTH_PASSWORD="$pass" "$IMAGE:$tag" >/dev/null
-port="$(docker port "$name" 8080/tcp | head -1 | sed 's/.*://')"
-base="http://127.0.0.1:$port"
-auth=(-H "Authorization: Bearer $pass")
-for _ in $(seq 60); do
-  curl -fs -o /dev/null "${auth[@]}" "$base/version" && break
-  sleep 0.5
-done
-got="$(curl -s "${auth[@]}" "$base/version" || true)"
-[[ "$got" == "{\"version\":\"$tag\"}" ]] || fail "/version should report $tag, got: $got"
-docker logs "$name" 2>&1 | grep -qx "VERSION=$tag" || fail "boot log is missing VERSION=$tag"
-[[ "$(curl -s -o /dev/null -w '%{http_code}' "$base/version")" == 401 ]] || fail "auth is not enforced"
-[[ "$(curl -s -o /dev/null -w '%{http_code}' "$base/guide")" == 200 ]] || fail "/guide is not served"
-[[ "$(curl -s -o /dev/null -w '%{http_code}' "${auth[@]}" "$base/")" == 200 ]] || fail "viewer is not served"
-[[ "$(curl -s -H 'Accept: text/html' "$base/")" == *'id="pw"'* ]] || fail "sign-in page is not served"
-[[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST --data-urlencode "password=$pass" "$base/login")" == 204 ]] \
-  || fail "signing in at /login failed"
-out="$(curl -s "${auth[@]}" -X POST "$base/exec" \
-  --data-binary 'await page.setContent("<title>smoke</title>"); return await page.title()' || true)"
-[[ "$out" == *'"result":"smoke"'* ]] || fail "/exec failed: $out"
-ua="$(curl -s "${auth[@]}" -X POST "$base/exec" \
-  --data-binary 'await page.goto("http://127.0.0.1:8080/guide"); // userAgentData needs a secure context
-return await page.evaluate(() => navigator.userAgent + " | " + navigator.userAgentData.brands.map((b) => b.brand))' || true)"
-[[ "$ua" == *'"ok":true'* && "$ua" != *Headless* && "$ua" == *'Google Chrome'* ]] \
-  || fail "browser is not running as desktop Google Chrome: $ua"
-docker rm -f "$name" >/dev/null
-trap - EXIT
+scripts/smoke.sh "$IMAGE:$tag" "$tag"
 echo "    ok"
 
 echo "==> pushing $IMAGE:$tag and :latest"
@@ -73,7 +44,7 @@ docker push "$IMAGE:latest"
 # Point the docs' run commands at the exact release. Unlike :latest, a pinned
 # tag is always pulled fresh (`docker run` reuses a stale cached :latest), and
 # the docs on main then describe precisely the image they launch.
-perl -pi -e "s#\\Q$IMAGE\\E:(?:latest|v\\d+)\\b#$IMAGE:$tag#g" BOOTSTRAP.md README.md
+perl -pi -e "s#\\Q$IMAGE\\E:(?:latest|v\\d+)\\b#$IMAGE:$tag#g" BOOTSTRAP.md README.md kubernetes.yaml
 echo "==> BOOTSTRAP.md / README.md now run $IMAGE:$tag"
 
 cat <<EOF

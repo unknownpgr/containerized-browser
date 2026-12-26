@@ -37,7 +37,7 @@ docker push "$BASE:$tag"
 digest="$(docker buildx imagetools inspect "$BASE:$tag" --format '{{.Manifest.Digest}}')"
 [[ "$digest" == sha256:* ]] || fail "could not read the digest of $BASE:$tag"
 
-perl -pi -e "s#^FROM \\S+#FROM $BASE:$tag\\@$digest#" Dockerfile
+perl -pi -e "s#^FROM \\S+\$#FROM $BASE:$tag\\@$digest#" Dockerfile
 grep -qx "FROM $BASE:$tag@$digest" Dockerfile || fail "could not pin the Dockerfile's FROM line"
 echo "==> Dockerfile now builds on $BASE:$tag@$digest"
 
