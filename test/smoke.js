@@ -130,6 +130,16 @@ async function test() {
   const local = await api(422,'POST','/actions',B,{ action:'goto', url:base + '/guide' });
   assert.equal(local.data.ok,false);
   await api(204,'DELETE',management + '/' + second.id,human);
+  if (process.env.BROWSER_ISOLATION === 'landlock') {
+    // A shared PID namespace lacks kernel teardown when the engine exits.
+    for (const pid of fs.readdirSync('/proc').filter(p => /^\d+$/.test(p))) {
+      let name;
+      try { name = fs.readFileSync('/proc/' + pid + '/comm','utf8').trim(); }
+      catch (e) { if (e.code === 'ENOENT') continue; throw e; }
+      assert(!/^(chrome|Xvfb|guard)/.test(name), 'Leftover browser process: ' + name);
+    }
+    console.log('PASS all Landlock browser descendants reaped');
+  }
   await api(204,'POST','/logout',human);
   await get(management,human,401);
   console.log('PASS viewer, reset, in-flight revocation, erasure, loopback block and logout');

@@ -1,6 +1,8 @@
 'use strict';
-// Private browser engine. TCP listeners stay inside the token’s network namespace.
+// Private browser engine. The gateway selects one isolation mode per deployment.
 const net = require('node:net');
+const crypto = require('node:crypto');
+const { once } = require('node:events');
 const { createActions } = require('./lib/actions');
 const { relay } = require('./lib/egress');
 const { listen, error, fail } = require('./lib/http');
@@ -12,6 +14,8 @@ const { WebSocket, WebSocketServer } = require('ws');
 const pw = require('patchright-core'); // Playwright's API, minus its automation tells
 const CHROME_BIN = process.env.CHROME_BIN || '/usr/bin/google-chrome';
 const CHROME_HOST = '127.0.0.1';
+const landlock = process.env.BROWSER_ISOLATION === 'landlock';
+const profile = process.env.PROFILE + '/profile';
 const CHROME_PORT = Number(process.env.CHROME_PORT || 9222);
 const CHROME_BASE = `http://${CHROME_HOST}:${CHROME_PORT}`;
 const WIDTH = Number(process.env.VIEW_WIDTH || 1920);
@@ -31,6 +35,17 @@ async function startDisplay() {
   // -noreset: keep the root window's properties (the work area set below) when
   // the last X client disconnects
   const args = [DISPLAY, '-screen', '0', `${WIDTH}x${HEIGHT}x24`, '-nolisten', 'tcp', '-noreset'];
+  if (landlock) {
+    // X11 FamilyWild entry with a token-private MIT-MAGIC-COOKIE-1 secret.
+    fs.mkdirSync(process.env.HOME + '/desktop', { mode: 0o700 });
+    process.env.XAUTHORITY = process.env.HOME + '/desktop/.Xauthority';
+    const field = bytes => Buffer.concat([Buffer.from([0, bytes.length]), bytes]);
+    fs.writeFileSync(process.env.XAUTHORITY, Buffer.concat([
+      Buffer.from([255, 255]), field(Buffer.alloc(0)), field(Buffer.from(DISPLAY.slice(1))),
+      field(Buffer.from('MIT-MAGIC-COOKIE-1')), field(crypto.randomBytes(16))
+    ]), { mode: 0o600 });
+    args.push('-auth', process.env.XAUTHORITY);
+  }
   log('launching Xvfb:', args.join(' '));
   const proc = spawn('Xvfb', args, { stdio: ['ignore', 'inherit', 'inherit'] });
   proc.on('exit', (code) => {
@@ -55,7 +70,10 @@ async function startDisplay() {
   throw Error('Display unavailable');
 }
 
-function launchChrome() {
+function launchChrome(proxyPort) {
+  if (landlock) {
+    fs.mkdirSync(profile, { recursive: true, mode: 0o700 });
+  }
   const args = [
     // one maximized window: the whole screen above the taskbar
     '--window-position=0,0',
@@ -69,7 +87,7 @@ function launchChrome() {
     // a GPU driver. Chrome blocklists it, and no WebGL at all is a bot tell.
     '--ignore-gpu-blocklist',
 
-    '--proxy-server=http://127.0.0.1:9070',
+    '--proxy-server=http://127.0.0.1:' + proxyPort,
     '--proxy-bypass-list=<-loopback>',
     '--disable-dev-shm-usage',
     // tabs the agent drives or a viewer watches keep running at full speed,
@@ -79,13 +97,19 @@ function launchChrome() {
     '--disable-renderer-backgrounding',
     `--remote-debugging-address=${CHROME_HOST}`,
     `--remote-debugging-port=${CHROME_PORT}`,
-    '--user-data-dir=' + process.env.PROFILE + '/profile',
+    '--user-data-dir=' + profile,
     '--disk-cache-size=33554432',
     'about:blank',
   ];
   log('launching desktop Chrome');
   const env = { ...process.env, DISPLAY };
-  const proc = spawn(CHROME_BIN, args, { env, stdio: ['ignore', 'inherit', 'pipe'] });
+  if (landlock) {
+    args.unshift('chrome', String(proxyPort));
+    env.HOME = env.TMPDIR = process.env.HOME + '/desktop';
+    env.PROFILE = profile;
+    delete env.GENERATION;
+  }
+  const proc = spawn(landlock ? '/app/guard' : CHROME_BIN, args, { env, stdio: ['ignore', 'inherit', 'pipe'] });
   // A container has no D-Bus, and headful Chrome logs an ERROR line for every
   // failed attempt to reach it. Drop those; pass everything else through.
   readline.createInterface({ input: proc.stderr }).on('line', (line) => {
@@ -461,7 +485,7 @@ server.on('upgrade', (req, socket, head) => {
 });
 
 process.on('message', m => {
-  if (m.erase) process.exit(0); // PID 1 exit tears down every process in this browser.
+  if (m.erase) process.exit(0); // The launcher reaps the browser process tree.
   if (m.stop) process.emit('SIGTERM');
 });
 process.once('SIGTERM', () => {
@@ -475,10 +499,11 @@ process.once('SIGTERM', () => {
 let stage = 'display';
 (async () => {
   const local = net.createServer(client => relay(client, net.connect(process.env.HOME + '/egress.sock')));
-  local.listen(9070, '127.0.0.1');
+  local.listen(landlock ? 0 : 9070, '127.0.0.1');
+  await once(local, 'listening');
   await startDisplay();
   stage = 'chrome';
-  chrome = launchChrome();
+  chrome = launchChrome(local.address().port);
   await waitForChrome();
   stage = 'controller';
   await startScreencaster();

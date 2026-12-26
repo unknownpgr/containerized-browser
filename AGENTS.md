@@ -16,7 +16,8 @@ four have happened.
 2. **Release the image** by running `scripts/release.sh`. It:
    - bumps the version by one (`version.txt`: N → N+1),
    - builds the image from the working tree with `vN+1` baked in,
-   - smoke-tests that exact image (reported version, auth, sign-in, viewer,
+   - smoke-tests that exact image in both namespace and Landlock modes
+     (reported version, auth, sign-in, viewer,
      `/actions`, token isolation, revocation and a non-headless user agent),
    - pushes `unknownpgr/containerized-browser:vN+1` and `:latest`,
    - re-pins the image tag in the `docker run` commands of BOOTSTRAP.md and

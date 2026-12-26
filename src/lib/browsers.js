@@ -13,6 +13,11 @@ const idle = Number(process.env.IDLE_SECONDS || 900);
 if (![count, parallel, idle].every(n => Number.isSafeInteger(n) && n > 0) ||
     count > 10000 || parallel > 100 || idle > 86400) throw Error('Invalid capacity or idle timeout');
 const engines = new Map();
+const mode = process.env.BROWSER_ISOLATION || 'namespace';
+if (!['namespace', 'landlock'].includes(mode)) throw Error('Invalid BROWSER_ISOLATION');
+const landlock = mode === 'landlock';
+const launcher = landlock ? '/app/guard' : 'unshare';
+const terminate = child => child.kill(landlock ? 'SIGTERM' : 'SIGKILL');
 const namespace = ['-cnipf', '--keep-caps', '--kill-child', '/app/loopback'];
 const persistent = r => '/state/' + r.id;
 const temp = r => '/tmp/cb/' + r.id;
@@ -62,7 +67,7 @@ async function stop(record, erase) {
     if (!engine.stopping) {
       engine.stopping = true;
       engine.egress.close();
-      const timeout = setTimeout(() => engine.child.kill('SIGKILL'), 6000);
+      const timeout = setTimeout(() => terminate(engine.child), 6000);
       if (engine.child.connected) engine.child.send({ stop: true, erase }, () => {});
       await engine.done;
       clearTimeout(timeout);
@@ -90,16 +95,19 @@ async function start(record) {
   for (const file of ['SingletonCookie','SingletonLock','SingletonSocket'])
     fs.rmSync(persistent(record) + '/profile/' + file, { force: true });
   // Whitelist the child environment. Login, API and deployment secrets stay in
-  // the gateway. Each child is PID 1 in its own PID, IPC and network namespaces.
+  // the gateway. The selected launcher owns all descendants of this engine.
   const env = {
-    PATH: process.env.PATH, HOME: temp(record), TMPDIR: temp(record),
+    BROWSER_ISOLATION: mode, PATH: process.env.PATH, HOME: temp(record), TMPDIR: temp(record),
     PROFILE: persistent(record), GENERATION: record.generation, DISPLAY: ':' + display,
     LANG: process.env.LANG || 'C.UTF-8', TZ: process.env.TZ || 'UTC',
     VIEW_WIDTH: process.env.VIEW_WIDTH, VIEW_HEIGHT: process.env.VIEW_HEIGHT,
     VIEW_QUALITY: process.env.VIEW_QUALITY
   };
+  // Display numbers are reserved until the launcher has reaped every process.
+  // In a shared network namespace the same reservation owns a loopback port.
+  if (landlock) env.CHROME_PORT = String(9200 + display);
   const egress = proxy(temp(record) + '/egress.sock');
-  const child = spawn('unshare', namespace, { env, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+  const child = spawn(launcher, landlock ? ['run'] : namespace, { env, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
   // Browser diagnostics may include URLs or other private data.
   child.stderr.resume();
   const engine = { child, egress, display, last: Date.now(), watching: 0, stopping: false };
@@ -118,10 +126,10 @@ async function start(record) {
       resolve();
     }
     child.once('exit', clean);
-    child.once('error', () => child.pid ? child.kill('SIGKILL') : clean());
+    child.once('error', () => child.pid ? terminate(child) : clean());
   });
   engine.ready = Promise.all([egress.ready, new Promise((resolve, reject) => {
-    const timer = setTimeout(() => child.kill('SIGKILL'), 25000);
+    const timer = setTimeout(() => terminate(child), 25000);
     child.on('message', m => {
       if (['display','chrome','controller','socket'].includes(m.failed)) console.error('Browser startup failed during', m.failed);
       if (m.ready) { clearTimeout(timer); resolve(); }
@@ -132,7 +140,7 @@ async function start(record) {
       clearTimeout(timer);
       reject(Error('Chrome failed to start'));
     });
-  })]).catch(e => { child.kill('SIGKILL'); throw e; });
+  })]).catch(e => { terminate(child); throw e; });
   await engine.ready;
   if (!active(record)) fail(403, 'Inactive token');
 }
@@ -209,10 +217,10 @@ async function init() {
     }
   }
   fs.accessSync('/state', fs.constants.W_OK);
-  const check = spawnSync('unshare', namespace, {
+  const check = spawnSync(launcher, landlock ? ['check'] : namespace, {
     env: { PATH: process.env.PATH, CHECK_NAMESPACE: '1' }, timeout: 5000
   });
-  if (check.status !== 0) throw Error('Cannot create private browser namespaces. Check userns and seccomp (see README). ' + check.stderr);
+  if (check.status !== 0) throw Error('Browser isolation check failed for ' + mode + ' (see README). ' + check.stderr);
   remove(registry + '.new');
   remove('/tmp/cb');
   fs.mkdirSync('/tmp/cb', { mode: 0o700 });

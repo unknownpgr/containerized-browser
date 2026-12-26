@@ -18,11 +18,11 @@ Agent bearer token ─┘      │
 ~~~
 
 The gateway starts a private browser process on first use or live view. Each
-has its own user, PID, IPC and network namespaces, X display, Chrome data
-directory, CDP loopback endpoint and Unix sockets. Linux namespaces are set
-up by unprivileged unshare and a small helper which enables loopback and drops
-its namespace capabilities before starting Node. Chrome runs headful with its
-sandbox enabled. Patchright controls tabs. An independent CDP client streams
+has its own X display, Chrome data directory, CDP loopback endpoint and Unix
+sockets. By default, unprivileged unshare creates separate user, PID, IPC and
+network namespaces for each token. A helper enables loopback and drops its
+namespace capabilities before starting Node. Chrome runs headful with its
+sandbox enabled in this mode. Patchright controls tabs. An independent CDP client streams
 only the tabs the operator watches. Closing a viewer leaves the task running.
 
 The container uses no Kubernetes API, service account token, Docker socket,
@@ -55,11 +55,28 @@ privilege escalation and service account token mounting, and use a read-only
 root filesystem. Supply AUTH_PASSWORD and optionally MANAGEMENT_KEY from a
 Secret. The service listens on port 8080.
 
-Use Linux amd64 nodes with unprivileged user namespaces and a compatible
-seccomp profile. If needed, install [src/lib/chrome-seccomp.json](./src/lib/chrome-seccomp.json)
-under the kubelet seccomp profile root on each eligible node and select it
-as a [Localhost profile](https://kubernetes.io/docs/reference/node/seccomp/).
-The gateway checks namespace support at startup.
+The default `BROWSER_ISOLATION=namespace` requires Linux amd64 nodes with
+unprivileged user namespaces and a compatible seccomp profile such as
+[src/lib/chrome-seccomp.json](./src/lib/chrome-seccomp.json). The gateway
+checks support at startup and never switches modes automatically.
+
+For nodes that prohibit unshare, **`BROWSER_ISOLATION=landlock` provides
+weaker isolation**. Use it only with trusted operators and agents. It runs
+under `RuntimeDefault` when the runtime permits [Landlock](https://docs.kernel.org/userspace-api/landlock.html)
+ABI 6 or later. It requires no custom node profile. Chrome runs with
+`--no-sandbox`, disabling its native renderer sandbox. Processes share the
+container's PID, IPC and network namespaces. A compromised renderer could
+therefore have a greater impact than in the default mode.
+
+In this mode a launcher confines Chrome's file access to selected system
+paths, its own profile and temporary directory. It restricts signals, scopes
+abstract Unix sockets, and limits TCP binds and connections to the assigned
+debugging and proxy ports respectively. Each display requires its own X11
+cookie. The launcher reaps orphaned processes when the engine exits.
+Landlock filters TCP ports only, leaving destination IPs and UDP outside
+these rules. Enforce network policy for DNS and public HTTP/HTTPS egress,
+block private destinations, and expose only the gateway. The launcher
+refuses to start Chrome if it cannot apply the requested restrictions.
 
 For remote access use a dedicated TLS origin, set PUBLIC_ORIGIN to that exact
 HTTPS origin and preserve Host and WebSocket upgrades. Protect the dashboard
@@ -68,7 +85,7 @@ the network layer as well.
 
 ## Docker
 
-The same Linux namespace and seccomp requirements apply. From this repository
+The following example uses the default namespace mode. From this repository
 run the following after setting the two credentials in your shell or through
 a secret manager. The password must have at least 12 characters. Use a separate
 high-entropy key of at least 32 characters. Omit MANAGEMENT_KEY to disable
@@ -82,7 +99,7 @@ docker run -d --name cb --init --read-only --tmpfs /tmp:size=1g \
   --security-opt seccomp=./src/lib/chrome-seccomp.json \
   --memory=5g --cpus=4 --pids-limit=1024 \
   -p 127.0.0.1:8080:8080 -v cb-state:/state \
-  -e AUTH_PASSWORD -e MANAGEMENT_KEY unknownpgr/containerized-browser:v10
+  -e AUTH_PASSWORD -e MANAGEMENT_KEY unknownpgr/containerized-browser:v11
 ~~~
 
 Keep the operator credentials private. The service never logs them. If you
@@ -173,6 +190,7 @@ curl -fsS "$CB_URL/actions" -H "Authorization: Bearer $CB_TOKEN" \
 | AUTH_PASSWORD | required | Dashboard login only |
 | MANAGEMENT_KEY | disabled | Separate REST management key |
 | PUBLIC_ORIGIN | loopback HTTP | Exact HTTPS dashboard origin without trailing slash. Enables Secure cookies. |
+| BROWSER_ISOLATION | namespace | `namespace` or the opt-in `landlock` mode with reduced isolation. See [Kubernetes](#kubernetes) before enabling it. |
 | MAX_TOKENS | 100 | Maximum saved profiles, up to 10000 |
 | MAX_BROWSERS | 3 | Maximum simultaneous Chrome processes, up to 100. Size the container accordingly. |
 | IDLE_SECONDS | 900 | Idle shutdown interval, 1–86400 seconds |
@@ -182,12 +200,13 @@ curl -fsS "$CB_URL/actions" -H "Authorization: Bearer $CB_TOKEN" \
 | VIEW_QUALITY | 60 | JPEG quality |
 | TZ, LANG | UTC, C.UTF-8 | Browser timezone and locale |
 
-Each browser namespace has only loopback. A local bridge uses a private Unix
+In the default mode each browser namespace has only loopback. In both modes
+a local bridge uses a private Unix
 socket to reach the egress proxy. The proxy accepts HTTP on 80 and CONNECT
 on 443, resolves A records, rejects non-public addresses and connects to a
-validated numeric IP. IPv6, arbitrary ports and direct UDP are unavailable.
-A host allowlist restricts proxy destinations, not application traffic inside
-an encrypted tunnel. Add your own public infrastructure to EGRESS_DENY.
+validated numeric IP. The proxy rejects IPv6, arbitrary ports and UDP.
+A host allowlist restricts proxy destinations. It cannot inspect traffic
+inside an encrypted tunnel. Add your own public infrastructure to EGRESS_DENY.
 Use external controls for bandwidth, abusive traffic and stronger isolation.
 
 A browser accepts one request at a time. Login is limited to 15 attempts per
@@ -202,7 +221,7 @@ space available for registry updates and Chrome profiles.
 
 Application code lives in [src/](./src/). The gateway starts in
 [src/server.js](./src/server.js) and each browser runs [src/browser.js](./src/browser.js).
-Shared modules and the namespace helper live in [src/lib/](./src/lib/).
+Shared modules and the isolation helpers live in [src/lib/](./src/lib/).
 The dashboard and viewer are in [src/public/](./src/public/).
 Run the following commands from the repository root.
 
@@ -211,10 +230,11 @@ npm ci
 npm test
 docker build -t cb-dev .
 scripts/smoke.sh cb-dev dev
+scripts/smoke.sh cb-dev dev landlock
 ~~~
 
 The root [Dockerfile](./Dockerfile) has three stages. Ordinary builds compile
-the namespace helper in `helper` and assemble the service in `runtime` using
+both isolation helpers in `helper` and assemble the service in `runtime` using
 the published Chrome image pinned by digest. BuildKit skips `chrome-base`
 unless you select it explicitly. To test the base locally, run
 `docker build --platform linux/amd64 --target chrome-base -t cb-base-dev .`.
@@ -228,6 +248,7 @@ it in the docs. See [AGENTS.md](./AGENTS.md) for the release procedure.
 
 | version | date | changes |
 |---------|------------|---------|
+| v11 | 2026-12-26 | Added opt-in `BROWSER_ISOLATION=landlock` for Linux runtimes that prohibit user namespaces. It requires Landlock ABI 6 and disables Chrome's native sandbox. The default namespace mode is unchanged. |
 | v10 | 2026-12-26 | Removed the bundled Kubernetes manifest. The single-container runtime and deployment requirements are unchanged. |
 | v9 | 2026-12-26 | Consolidated the Chrome base and service builds in the root Dockerfile. Use `--target chrome-base` to build the base separately. Ordinary builds still use the pinned Chrome 158.0.8127.36 image. |
 | v8 | 2026-12-26 | Removed the CLAUDE.md import file. Repository instructions remain in AGENTS.md. Browser behavior is unchanged. |

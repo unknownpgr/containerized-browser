@@ -26,10 +26,11 @@ RUN apt-get update \
  && apt-get purge -y curl && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/*
 
-# helper compiles the loopback setup tool for the runtime.
+# helper compiles the namespace and Landlock launchers for the runtime.
 FROM golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS helper
-COPY src/lib/loopback.c /loopback.c
-RUN gcc -static -Os -s -Wall -Werror -o /loopback /loopback.c
+COPY src/lib/loopback.c src/lib/guard.c /
+RUN gcc -static -Os -s -Wall -Werror -o /loopback /loopback.c \
+ && gcc -static -Os -s -Wall -Werror -o /guard /guard.c
 
 # runtime uses the published Chrome base pinned by scripts/build-base.sh.
 # BuildKit skips the independent chrome-base stage during ordinary releases.
@@ -44,7 +45,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 COPY src ./src
-COPY --from=helper /loopback /app/loopback
+COPY --from=helper /loopback /guard /app/
 RUN mkdir -p /state && chown node:node /state
 USER node
 COPY GUIDE.md ./

@@ -6,13 +6,16 @@ base URL, an agent token via a secret store, and curl.
 
 ## Operator setup
 
-Linux amd64 with unprivileged user namespaces and a compatible seccomp
-profile is required. The image includes the profile. On Docker, use a fresh
+The default mode requires Linux amd64 with unprivileged user namespaces and a
+compatible seccomp profile. For environments that prohibit unshare, review
+the [Landlock option and its reduced isolation](./README.md#kubernetes)
+with the operator. It disables Chrome's own sandbox. The image includes
+the seccomp profile for the default mode. On Docker, use a fresh
 directory and a writable named volume. Keep the credentials in the operator's
 environment. Use a secret manager to retain them.
 
 ~~~bash
-IMAGE=unknownpgr/containerized-browser:v10
+IMAGE=unknownpgr/containerized-browser:v11
 docker pull "$IMAGE"
 docker run --rm "$IMAGE" cat /app/src/lib/chrome-seccomp.json > chrome-seccomp.json
 export AUTH_PASSWORD="$(openssl rand -hex 24)"

@@ -1,6 +1,6 @@
 'use strict';
-// Only this proxy has an external route. Chrome has only loopback inside its
-// network namespace. Resolve once, validate every A record and dial a numeric IP.
+// Both isolation modes send browser HTTP(S) through this proxy.
+// Resolve once, validate every A record and dial a numeric IP.
 const dns = require('node:dns').promises;
 const http = require('node:http');
 const net = require('node:net');

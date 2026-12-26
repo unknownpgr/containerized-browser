@@ -34,6 +34,8 @@ docker build --load --build-arg VERSION="$tag" -t "$IMAGE:$tag" -t "$IMAGE:lates
 
 echo "==> smoke-testing $IMAGE:$tag"
 scripts/smoke.sh "$IMAGE:$tag" "$tag"
+echo "==> smoke-testing Landlock with the default container security profile"
+scripts/smoke.sh "$IMAGE:$tag" "$tag" landlock
 echo "    ok"
 
 echo "==> pushing $IMAGE:$tag and :latest"
