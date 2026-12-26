@@ -5,10 +5,10 @@
 #
 # Run it only to move deliberately to a newer Google Chrome (the base's other
 # packages come along). It
-# 1. builds base/Dockerfile, which installs the current Chrome stable,
+# 1. builds the chrome-base stage, which installs the current Chrome stable,
 # 2. tags it $BASE:chrome-<version>, refusing to overwrite a published tag,
 # 3. pushes it,
-# 4. pins the Dockerfile's FROM line to that tag and digest.
+# 4. pins the runtime stage to that tag and digest.
 #
 # Afterwards: compare the bot-detection pages (AGENTS.md), then release as usual.
 set -euo pipefail
@@ -18,8 +18,11 @@ cd "$(dirname "$0")/.."
 
 fail() { echo "build-base: $*" >&2; exit 1; }
 
-echo "==> building $BASE from base/Dockerfile"
-docker build --pull --load --platform linux/amd64 -t "$BASE:candidate" base/
+[[ "$(grep -Ec '^FROM [^ ]+ AS runtime$' Dockerfile)" == 1 ]] \
+  || fail "expected exactly one runtime stage in Dockerfile"
+
+echo "==> building $BASE from the chrome-base stage"
+docker build --pull --load --platform linux/amd64 --target chrome-base -t "$BASE:candidate" .
 version="$(docker run --rm "$BASE:candidate" google-chrome --version | grep -oE '[0-9]+(\.[0-9]+){3}' || true)"
 [[ -n "$version" ]] || fail "could not read the Chrome version from the built image"
 tag="chrome-$version"
@@ -37,8 +40,9 @@ docker push "$BASE:$tag"
 digest="$(docker buildx imagetools inspect "$BASE:$tag" --format '{{.Manifest.Digest}}')"
 [[ "$digest" == sha256:* ]] || fail "could not read the digest of $BASE:$tag"
 
-perl -pi -e "s#^FROM \\S+\$#FROM $BASE:$tag\\@$digest#" Dockerfile
-grep -qx "FROM $BASE:$tag@$digest" Dockerfile || fail "could not pin the Dockerfile's FROM line"
+pin="$BASE:$tag@$digest"
+PIN="$pin" perl -pi -e 's/^FROM [^ ]+ AS runtime$/FROM $ENV{PIN} AS runtime/' Dockerfile
+grep -Fqx "FROM $pin AS runtime" Dockerfile || fail "could not pin the runtime stage"
 echo "==> Dockerfile now builds on $BASE:$tag@$digest"
 
 cat <<MSG

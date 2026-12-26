@@ -56,12 +56,12 @@ compare before and after on <https://deviceandbrowserinfo.com/are_you_a_bot>
 So that no release picks up a different browser by accident, Google Chrome is
 installed once into a base image, not on every build:
 
-- `base/Dockerfile` installs Chrome from Google's signed apt repository, plus
-  Xvfb, fonts and Node, then removes the repository so nothing can upgrade it.
-  System packages belong there, not in `Dockerfile`, so they are frozen too.
-- `scripts/build-base.sh` builds it, publishes it as
+- The `chrome-base` stage in the root `Dockerfile` installs Chrome from Google's
+  signed apt repository, plus Xvfb, fonts and Node, then removes the repository.
+  Keep system packages in this stage so they are frozen too.
+- `scripts/build-base.sh` builds `--target chrome-base`, publishes it as
   `unknownpgr/containerized-browser-base:chrome-<version>` and pins the
-  `FROM` line of `Dockerfile` to that tag *and its digest*. Like `vN`, a base
+  `runtime` stage to that tag *and its digest*. Like `vN`, a base
   tag is immutable: the script refuses to overwrite one.
 - An ordinary release reuses the pinned base. To move to a newer Chrome (e.g.
   for a security fix), run `scripts/build-base.sh`, compare the bot-detection

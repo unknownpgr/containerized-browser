@@ -100,7 +100,7 @@ docker run -d --name cb --init --read-only --tmpfs /tmp:size=1g \
   --security-opt seccomp=./src/lib/chrome-seccomp.json \
   --memory=5g --cpus=4 --pids-limit=1024 \
   -p 127.0.0.1:8080:8080 -v cb-state:/state \
-  -e AUTH_PASSWORD -e MANAGEMENT_KEY unknownpgr/containerized-browser:v8
+  -e AUTH_PASSWORD -e MANAGEMENT_KEY unknownpgr/containerized-browser:v9
 ~~~
 
 Keep the operator credentials private. The service never logs them. If you
@@ -231,16 +231,22 @@ docker build -t cb-dev .
 scripts/smoke.sh cb-dev dev
 ~~~
 
-[scripts/release.sh](./scripts/release.sh) builds and tests the versioned
-image before publishing and pinning it in the docs and manifest. Chrome and
-runtime system packages come from a base pinned by digest. The separate
-compiler stage only produces the namespace helper. See [AGENTS.md](./AGENTS.md)
-for versioning and release procedure.
+The root [Dockerfile](./Dockerfile) has three stages. Ordinary builds compile
+the namespace helper in `helper` and assemble the service in `runtime` using
+the published Chrome image pinned by digest. BuildKit skips `chrome-base`
+unless you select it explicitly. To test the base locally, run
+`docker build --platform linux/amd64 --target chrome-base -t cb-base-dev .`.
+
+Run [scripts/build-base.sh](./scripts/build-base.sh) only to publish a new
+Chrome base and update the runtime pin. [scripts/release.sh](./scripts/release.sh)
+builds and tests the versioned service image before publishing and pinning
+it in the docs and manifest. See [AGENTS.md](./AGENTS.md) for the release procedure.
 
 ## Release notes
 
 | version | date | changes |
 |---------|------------|---------|
+| v9 | 2026-12-26 | Consolidated the Chrome base and service builds in the root Dockerfile. Use `--target chrome-base` to build the base separately. Ordinary builds still use the pinned Chrome 158.0.8127.36 image. |
 | v8 | 2026-12-26 | Removed the CLAUDE.md import file. Repository instructions remain in AGENTS.md. Browser behavior is unchanged. |
 | v7 | 2026-12-26 | Moved application code, web pages and Chrome settings into `src/`. The seccomp profile is now at `src/lib/chrome-seccomp.json` in the repository and `/app/src/lib/chrome-seccomp.json` in the image. The browser and management APIs are unchanged. |
 | v6 | 2026-12-26 | One container now serves separate token-owned Chrome profiles with a dashboard, live views and a management-key REST API. Revocation disconnects clients and erases browser state. Structured actions and optional in-page JavaScript replace server-side code execution and external CDP. Includes a single-pod Kubernetes manifest, sandboxed Chrome, filtered egress and a new seccomp requirement. See the upgrade guide above. |
