@@ -54,7 +54,7 @@ PVC. Recreate strategy keeps one writer on the volume. Keep replicas at one.
 Choose a storage class supporting fsGroup 1000 and POSIX file operations.
 
 1. Use Linux amd64 nodes that allow unprivileged user namespaces. Install
-   [lib/chrome-seccomp.json](./lib/chrome-seccomp.json) as chrome-seccomp.json
+   [src/lib/chrome-seccomp.json](./src/lib/chrome-seccomp.json) as chrome-seccomp.json
    under the kubelet seccomp profile root on each eligible node (normally
    /var/lib/kubelet/seccomp). This is an operator setup step. The pod runs as
    UID 1000 with a read-only root, no added capabilities, no privilege escalation
@@ -97,10 +97,10 @@ export AUTH_PASSWORD="$(openssl rand -hex 24)"
 export MANAGEMENT_KEY="$(openssl rand -hex 32)"
 docker run -d --name cb --init --read-only --tmpfs /tmp:size=1g \
   --cap-drop ALL --security-opt no-new-privileges \
-  --security-opt seccomp=./lib/chrome-seccomp.json \
+  --security-opt seccomp=./src/lib/chrome-seccomp.json \
   --memory=5g --cpus=4 --pids-limit=1024 \
   -p 127.0.0.1:8080:8080 -v cb-state:/state \
-  -e AUTH_PASSWORD -e MANAGEMENT_KEY unknownpgr/containerized-browser:v6
+  -e AUTH_PASSWORD -e MANAGEMENT_KEY unknownpgr/containerized-browser:v7
 ~~~
 
 Keep the operator credentials private. The service never logs them. If you
@@ -218,6 +218,12 @@ space available for registry updates and Chrome profiles.
 
 ## Development
 
+Application code lives in [src/](./src/). The gateway starts in
+[src/server.js](./src/server.js) and each browser runs [src/browser.js](./src/browser.js).
+Shared modules and the namespace helper live in [src/lib/](./src/lib/).
+The dashboard and viewer are in [src/public/](./src/public/).
+Run the following commands from the repository root.
+
 ~~~bash
 npm ci
 npm test
@@ -235,6 +241,7 @@ for versioning and release procedure.
 
 | version | date | changes |
 |---------|------------|---------|
+| v7 | 2026-12-26 | Moved application code, web pages and Chrome settings into `src/`. The seccomp profile is now at `src/lib/chrome-seccomp.json` in the repository and `/app/src/lib/chrome-seccomp.json` in the image. The browser and management APIs are unchanged. |
 | v6 | 2026-12-26 | One container now serves separate token-owned Chrome profiles with a dashboard, live views and a management-key REST API. Revocation disconnects clients and erases browser state. Structured actions and optional in-page JavaScript replace server-side code execution and external CDP. Includes a single-pod Kubernetes manifest, sandboxed Chrome, filtered egress and a new seccomp requirement. See the upgrade guide above. |
 | v5 | 2026-11-19 | The browser is now Google Chrome 158.0.8127.36 (was Debian's Chromium 156), so sites see the "Google Chrome" brand that most real visitors have, and Widevine DRM is available. Chrome is frozen in a base image pinned by digest, so it only changes in a release that says so; npm dependencies are pinned exactly too. `CHROME_BIN` now defaults to `/usr/bin/google-chrome`. |
 | v4 | 2026-11-18 | Sites now see an ordinary desktop browser, so many that refused the headless one open normally. Chromium runs as a normal window on a virtual screen instead of `--headless`: no "HeadlessChrome" in the user agent, a real screen with a taskbar, mouse, scrollbars and WebGL. The driver is now Patchright, which hides automation from pages. Its API is Playwright's, except that `page.evaluate` runs in an isolated world (pass `false` as the 4th argument to reach page variables) and `page.on('console')` doesn't fire. The default screen is 1920×1080 (was 1280×800). `TZ` and `LANG` set the browser's time zone and language. `HEADLESS=1` restores the old mode, and `CHROME_ARGS` adds Chromium flags. Generated scripts should use `patchright-core` instead of `playwright-core`. |

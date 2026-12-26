@@ -2,6 +2,7 @@
 // Public gateway. Never forward a client's headers, path, or socket to a worker.
 const http = require('node:http');
 const fs = require('node:fs');
+const path = require('node:path');
 const crypto = require('node:crypto');
 const { WebSocket, WebSocketServer } = require('ws');
 const browsers = require('./lib/browsers');
@@ -21,8 +22,10 @@ if (origin && (new URL(origin).origin !== origin || !origin.startsWith('https://
 const sessions = new Map(), viewers = new Map(), counters = new Map();
 const cookieName = origin ? '__Host-cb' : 'cb_session';
 const ttl = 8 * 60 * 60;
-const guide = fs.readFileSync('GUIDE.md');
-const pages = Object.fromEntries(['login', 'index', 'view'].map(p => [p, fs.readFileSync('public/' + p + '.html')]));
+const guide = fs.readFileSync(path.join(__dirname, '..', 'GUIDE.md'));
+const pages = Object.fromEntries(['login', 'index', 'view'].map(name => [
+  name, fs.readFileSync(path.join(__dirname, 'public', name + '.html'))
+]));
 function equal(value, expected) {
   return !!expected && !!value && Buffer.byteLength(value) === Buffer.byteLength(expected) &&
     crypto.timingSafeEqual(Buffer.from(value), Buffer.from(expected));

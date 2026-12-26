@@ -26,5 +26,5 @@ int main(void) {
   check(syscall(SYS_capset, &header, caps), "drop capabilities");
   check(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), "no new privileges");
   if (getenv("CHECK_NAMESPACE")) return 0;
-  check(execl("/usr/local/bin/node", "node", "/app/browser.js", (char *)NULL), "start browser");
+  check(execl("/usr/local/bin/node", "node", "/app/src/browser.js", (char *)NULL), "start browser");
 }

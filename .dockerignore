@@ -1,9 +1,7 @@
 *
 !Dockerfile
 !package*.json
-!server.js
-!browser.js
 !GUIDE.md
-!lib
-!public
-!chrome-policies.json
+!src
+**/*.local
+**/node_modules

@@ -40,7 +40,7 @@ spec:
           localhostProfile: chrome-seccomp.json
       containers:
         - name: browser
-          image: unknownpgr/containerized-browser:v6
+          image: unknownpgr/containerized-browser:v7
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

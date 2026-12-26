@@ -1,8 +1,8 @@
 'use strict';
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { isPublic, resolveHost } = require('../lib/egress');
-const { validate, redacted } = require('../lib/actions');
+const { isPublic, resolveHost } = require('../src/lib/egress');
+const { validate, redacted } = require('../src/lib/actions');
 
 test('deny local, mixed, reserved, metadata and IPv6 addresses', async () => {
   for (const ip of ['0.0.0.0','127.1.2.3','10.0.0.1','169.254.169.254','168.63.129.16','100.64.0.1',

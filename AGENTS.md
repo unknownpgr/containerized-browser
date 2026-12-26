@@ -1,11 +1,11 @@
 # Working on this repo
 
 containerized-browser runs in one container. The Node gateway
-(`server.js`) exposes a dashboard (`public/index.html`), a read-only viewer
-(`public/view.html`), token management, `/actions`, `/files`, `/session` and the
+(`src/server.js`) exposes a dashboard (`src/public/index.html`), a read-only viewer
+(`src/public/view.html`), token management, `/actions`, `/files`, `/session` and the
 manual at `/guide` (`GUIDE.md`). Each agent token owns one profile. The gateway
 starts desktop Chrome, Xvfb and Patchright in a per-token process
-(`browser.js`). See README.md for the design and Kubernetes requirements.
+(`src/browser.js`). See README.md for the design and Kubernetes requirements.
 
 ## Development procedure
 
@@ -29,9 +29,7 @@ four have happened.
 
 The image is built from the working tree in step 2, so don't release with
 unrelated uncommitted edits in anything the image copies (`Dockerfile`,
-`package.json`, `package-lock.json`, `server.js`, `browser.js`, `lib/`,
-`GUIDE.md`, `public/`,
-`chrome-policies.json`).
+`package.json`, `package-lock.json`, `GUIDE.md`, `src/`).
 
 To try a change before releasing, build and run it locally instead:
 
