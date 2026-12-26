@@ -20,7 +20,7 @@ four have happened.
      `/actions`, token isolation, revocation and a non-headless user agent),
    - pushes `unknownpgr/containerized-browser:vN+1` and `:latest`,
    - re-pins the image tag in the `docker run` commands of BOOTSTRAP.md and
-     README.md, plus the Deployment image in kubernetes.yaml, to `vN+1`.
+     README.md to `vN+1`.
 3. **Add a release note**: a new row at the top of the "Release notes" table
    in README.md with the version, the date and the user-visible changes.
 4. **Commit and push**: commit everything (code, docs, `version.txt`,
@@ -90,8 +90,7 @@ installed once into a base image, not on every build:
   fetched. Pinning also means BOOTSTRAP.md on `main` always describes the
   image it launches. The release script rewrites every
   `unknownpgr/containerized-browser:<latest|vN>` in BOOTSTRAP.md and
-  README.md and updates kubernetes.yaml. When mentioning another tag in
-  passing, write it without
+  README.md. When mentioning another tag in passing, write it without
   the image name (e.g. "`:0.1.0`"). GUIDE.md ships inside the image, so it is
   always the matching version and names no tag.
 - The version is baked into the image: `ARG VERSION` sets the `CB_VERSION`

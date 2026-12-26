@@ -48,41 +48,23 @@ Use a new state volume. Existing running Chrome sessions are not migrated.
 
 ## Kubernetes
 
-[kubernetes.yaml](./kubernetes.yaml) defines a single-replica Deployment with
-one application container, a ClusterIP Service and a 10 GiB ReadWriteOnce
-PVC. Recreate strategy keeps one writer on the volume. Keep replicas at one.
-Choose a storage class supporting fsGroup 1000 and POSIX file operations.
+Use your own deployment configuration with one application container and
+one writer per state volume. Mount persistent storage at /state and writable
+temporary storage at /tmp. Run as UID 1000, drop all capabilities, disable
+privilege escalation and service account token mounting, and use a read-only
+root filesystem. Supply AUTH_PASSWORD and optionally MANAGEMENT_KEY from a
+Secret. The service listens on port 8080.
 
-1. Use Linux amd64 nodes that allow unprivileged user namespaces. Install
-   [src/lib/chrome-seccomp.json](./src/lib/chrome-seccomp.json) as chrome-seccomp.json
-   under the kubelet seccomp profile root on each eligible node (normally
-   /var/lib/kubelet/seccomp). This is an operator setup step. The pod runs as
-   UID 1000 with a read-only root, no added capabilities, no privilege escalation
-   and no mounted service account token. If a cluster's RuntimeDefault already
-   permits the required namespace and Chrome sandbox calls, that profile can
-   be tested instead. A blocked namespace check prevents the service starting.
-   See [Kubernetes seccomp profiles](https://kubernetes.io/docs/reference/node/seccomp/).
-2. Create a Secret named browser-auth with a password field and an optional
-   management-key. The following example reads two files outside this repository.
-   Set AUTH_FILE and KEY_FILE to paths containing the raw values without final
-   newlines. Use your normal secret-management workflow in production.
-3. Apply the manifest and forward the internal port for local access.
+Use Linux amd64 nodes with unprivileged user namespaces and a compatible
+seccomp profile. If needed, install [src/lib/chrome-seccomp.json](./src/lib/chrome-seccomp.json)
+under the kubelet seccomp profile root on each eligible node and select it
+as a [Localhost profile](https://kubernetes.io/docs/reference/node/seccomp/).
+The gateway checks namespace support at startup.
 
-~~~bash
-kubectl create secret generic browser-auth \
-  --from-file=password="$AUTH_FILE" --from-file=management-key="$KEY_FILE"
-kubectl apply -f kubernetes.yaml
-kubectl rollout status deployment/containerized-browser
-kubectl port-forward service/containerized-browser 8080:8080
-~~~
-
-Open http://127.0.0.1:8080/ and sign in. Inside the cluster a client can use
-http://containerized-browser:8080 with an Authorization header on a trusted
-network. For remote access use a dedicated TLS origin, set PUBLIC_ORIGIN to
-that exact HTTPS origin and preserve Host and WebSocket upgrades. Protect
-the dashboard and management routes at ingress, set request limits and
-restrict egress at the network layer as well. The supplied Service is internal.
-Deleting the PVC destroys all remaining profiles and tokens.
+For remote access use a dedicated TLS origin, set PUBLIC_ORIGIN to that exact
+HTTPS origin and preserve Host and WebSocket upgrades. Protect the dashboard
+and management routes at ingress, set request limits and restrict egress at
+the network layer as well.
 
 ## Docker
 
@@ -100,7 +82,7 @@ docker run -d --name cb --init --read-only --tmpfs /tmp:size=1g \
   --security-opt seccomp=./src/lib/chrome-seccomp.json \
   --memory=5g --cpus=4 --pids-limit=1024 \
   -p 127.0.0.1:8080:8080 -v cb-state:/state \
-  -e AUTH_PASSWORD -e MANAGEMENT_KEY unknownpgr/containerized-browser:v9
+  -e AUTH_PASSWORD -e MANAGEMENT_KEY unknownpgr/containerized-browser:v10
 ~~~
 
 Keep the operator credentials private. The service never logs them. If you
@@ -240,12 +222,13 @@ unless you select it explicitly. To test the base locally, run
 Run [scripts/build-base.sh](./scripts/build-base.sh) only to publish a new
 Chrome base and update the runtime pin. [scripts/release.sh](./scripts/release.sh)
 builds and tests the versioned service image before publishing and pinning
-it in the docs and manifest. See [AGENTS.md](./AGENTS.md) for the release procedure.
+it in the docs. See [AGENTS.md](./AGENTS.md) for the release procedure.
 
 ## Release notes
 
 | version | date | changes |
 |---------|------------|---------|
+| v10 | 2026-12-26 | Removed the bundled Kubernetes manifest. The single-container runtime and deployment requirements are unchanged. |
 | v9 | 2026-12-26 | Consolidated the Chrome base and service builds in the root Dockerfile. Use `--target chrome-base` to build the base separately. Ordinary builds still use the pinned Chrome 158.0.8127.36 image. |
 | v8 | 2026-12-26 | Removed the CLAUDE.md import file. Repository instructions remain in AGENTS.md. Browser behavior is unchanged. |
 | v7 | 2026-12-26 | Moved application code, web pages and Chrome settings into `src/`. The seccomp profile is now at `src/lib/chrome-seccomp.json` in the repository and `/app/src/lib/chrome-seccomp.json` in the image. The browser and management APIs are unchanged. |

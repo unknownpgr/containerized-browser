@@ -12,7 +12,7 @@ directory and a writable named volume. Keep the credentials in the operator's
 environment. Use a secret manager to retain them.
 
 ~~~bash
-IMAGE=unknownpgr/containerized-browser:v9
+IMAGE=unknownpgr/containerized-browser:v10
 docker pull "$IMAGE"
 docker run --rm "$IMAGE" cat /app/src/lib/chrome-seccomp.json > chrome-seccomp.json
 export AUTH_PASSWORD="$(openssl rand -hex 24)"
@@ -25,8 +25,8 @@ docker run -d --name cb --init --read-only --tmpfs /tmp:size=1g \
 ~~~
 
 The dashboard password is required. Omit MANAGEMENT_KEY to disable management
-by API key. The service never prints either credential. For Kubernetes use
-the single-container manifest and node setup in [README.md](./README.md).
+by API key. The service never prints either credential. For Kubernetes, see
+the [deployment requirements](./README.md#kubernetes).
 
 Open http://127.0.0.1:8080/ and sign in with the dashboard password. Create
 an agent token, name the browser, and only enable page JavaScript if needed.

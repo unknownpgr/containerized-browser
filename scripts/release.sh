@@ -44,7 +44,7 @@ docker push "$IMAGE:latest"
 # Point the docs' run commands at the exact release. Unlike :latest, a pinned
 # tag is always pulled fresh (`docker run` reuses a stale cached :latest), and
 # the docs on main then describe precisely the image they launch.
-perl -pi -e "s#\\Q$IMAGE\\E:(?:latest|v\\d+)\\b#$IMAGE:$tag#g" BOOTSTRAP.md README.md kubernetes.yaml
+perl -pi -e "s#\\Q$IMAGE\\E:(?:latest|v\\d+)\\b#$IMAGE:$tag#g" BOOTSTRAP.md README.md
 echo "==> BOOTSTRAP.md / README.md now run $IMAGE:$tag"
 
 cat <<EOF
