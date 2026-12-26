@@ -12,7 +12,7 @@ directory and a writable named volume. Keep the credentials in the operator's
 environment. Use a secret manager to retain them.
 
 ~~~bash
-IMAGE=unknownpgr/containerized-browser:v7
+IMAGE=unknownpgr/containerized-browser:v8
 docker pull "$IMAGE"
 docker run --rm "$IMAGE" cat /app/src/lib/chrome-seccomp.json > chrome-seccomp.json
 export AUTH_PASSWORD="$(openssl rand -hex 24)"

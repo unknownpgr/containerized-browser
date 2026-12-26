@@ -100,7 +100,7 @@ docker run -d --name cb --init --read-only --tmpfs /tmp:size=1g \
   --security-opt seccomp=./src/lib/chrome-seccomp.json \
   --memory=5g --cpus=4 --pids-limit=1024 \
   -p 127.0.0.1:8080:8080 -v cb-state:/state \
-  -e AUTH_PASSWORD -e MANAGEMENT_KEY unknownpgr/containerized-browser:v7
+  -e AUTH_PASSWORD -e MANAGEMENT_KEY unknownpgr/containerized-browser:v8
 ~~~
 
 Keep the operator credentials private. The service never logs them. If you
@@ -241,6 +241,7 @@ for versioning and release procedure.
 
 | version | date | changes |
 |---------|------------|---------|
+| v8 | 2026-12-26 | Removed the CLAUDE.md import file. Repository instructions remain in AGENTS.md. Browser behavior is unchanged. |
 | v7 | 2026-12-26 | Moved application code, web pages and Chrome settings into `src/`. The seccomp profile is now at `src/lib/chrome-seccomp.json` in the repository and `/app/src/lib/chrome-seccomp.json` in the image. The browser and management APIs are unchanged. |
 | v6 | 2026-12-26 | One container now serves separate token-owned Chrome profiles with a dashboard, live views and a management-key REST API. Revocation disconnects clients and erases browser state. Structured actions and optional in-page JavaScript replace server-side code execution and external CDP. Includes a single-pod Kubernetes manifest, sandboxed Chrome, filtered egress and a new seccomp requirement. See the upgrade guide above. |
 | v5 | 2026-11-19 | The browser is now Google Chrome 158.0.8127.36 (was Debian's Chromium 156), so sites see the "Google Chrome" brand that most real visitors have, and Widevine DRM is available. Chrome is frozen in a base image pinned by digest, so it only changes in a release that says so; npm dependencies are pinned exactly too. `CHROME_BIN` now defaults to `/usr/bin/google-chrome`. |
