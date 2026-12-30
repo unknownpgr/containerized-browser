@@ -1,9 +1,11 @@
 'use strict';
 // Private browser engine. The gateway selects one isolation mode per deployment.
 const net = require('node:net');
+const path = require('node:path');
 const crypto = require('node:crypto');
 const { once } = require('node:events');
 const { createActions } = require('./lib/actions');
+const { createInput } = require('./lib/input');
 const { relay } = require('./lib/egress');
 const { listen, error, fail } = require('./lib/http');
 const http = require('http');
@@ -207,6 +209,7 @@ class CDP {
 // /stream wire format — JSON text messages:
 //   hub -> viewer : { type: 'tabs', agent: <id|null>, tabs: [{ id, title, url }] }
 //                   { type: 'frame', id, data: <base64 jpeg> }
+//                   { type: 'input', prompt: <field details|null> }
 //   viewer -> hub : { type: 'watch', follow: true } | { type: 'watch', all: true }
 //                   | { type: 'watch', ids: [id, ...] }
 
@@ -456,6 +459,8 @@ streamWss.on('connection', (ws) => {
   process.send({ watching: viewers.size });
   log(`viewer connected (${viewers.size} total)`);
   sendJson(ws, tabsMessage());
+  const prompt = input.prompt();
+  if (prompt) sendJson(ws, { type: 'input', prompt });
   refreshViewers(); // a newcomer gets the current frame now, not on the next repaint
   ws.on('message', (buf) => {
     let m;
@@ -476,8 +481,15 @@ streamWss.on('connection', (ws) => {
   ws.on('error', () => {});
 });
 
+const input = createInput({
+  getPage, idOf: targetIdOf, viewPath: '/view/' + path.basename(process.env.PROFILE),
+  notify(prompt) {
+    process.send({ inputPending: !!prompt });
+    for (const ws of viewers.keys()) sendJson(ws, { type: 'input', prompt });
+  }
+});
 const actions = createActions({
-  getPage, pages: allPages, idOf: targetIdOf, choose: p => { currentPage = p; syncAgentTab(); }
+  input, getPage, pages: allPages, idOf: targetIdOf, choose: p => { currentPage = p; syncAgentTab(); }
 });
 const authorized = req => req.headers['x-generation'] === process.env.GENERATION;
 let busy = false, closing = false, closeRequested = false;

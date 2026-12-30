@@ -1,9 +1,9 @@
 # containerized-browser
 
 Run several independent desktop Chrome profiles in **one container**. Each agent
-gets a bearer token for one browser. Operators create tokens and watch tabs
-live in the read-only viewer. A management agent can provision browsers through
-the same REST API with a separate key.
+gets a bearer token for one browser. Operators create tokens, watch tabs
+live and answer requests to fill individual fields. A management agent can
+provision browsers through the same REST API with a separate key.
 
 ## How it works
 
@@ -105,7 +105,7 @@ docker run -d --name cb --init --read-only --tmpfs /tmp:size=1g \
   --security-opt seccomp=./src/lib/chrome-seccomp.json \
   --memory=5g --cpus=4 --pids-limit=1024 \
   -p 127.0.0.1:8080:8080 -v cb-state:/state \
-  -e AUTH_PASSWORD -e MANAGEMENT_KEY unknownpgr/containerized-browser:v12
+  -e AUTH_PASSWORD -e MANAGEMENT_KEY unknownpgr/containerized-browser:v13
 ~~~
 
 Keep the operator credentials private. The service never logs them. If you
@@ -117,7 +117,7 @@ the live viewer and the image's org.opencontainers.image.version label.
 
 | Credential | Allowed operations |
 |---|---|
-| Dashboard password | POST /login sets a random eight-hour HttpOnly, SameSite=Strict session cookie. The session allows token management, read-only live views and logout. |
+| Dashboard password | POST /login sets a random eight-hour HttpOnly, SameSite=Strict session cookie. The session allows token management, live views, answering input requests and logout. |
 | Management key | Bearer access to /management/tokens and GET /version. Can issue new agent tokens. Cannot read their existing secrets, view streams or operate browsers directly. |
 | Agent token | Bearer access to its own /actions, /session, /session/reset, /files and GET /version. |
 | Public | GET /guide and the sign-in form. |
@@ -128,9 +128,10 @@ chooses the browser from the authenticated token. Clients never supply a
 profile path or choose a different browser by ID. A live view follows the
 agent's current tab and also offers pinning and a grid of all tabs.
 
-- **Idle** stops Chrome after inactivity without viewers. Persistent site
-  data, history and the token remain in /state. Tab IDs, open connections and
-  in-memory files expire. Session-only cookies follow Chrome's normal lifetime.
+- **Idle** stops Chrome after inactivity without viewers or a pending input
+  request. Persistent site data, history and the token remain in /state.
+  Tab IDs, open connections and in-memory files expire. Session-only cookies
+  follow Chrome's normal lifetime.
 - **Reset** stops the browser and erases its profile, files and action history.
   The same credential opens a fresh profile on next use.
 - **Revoke** immediately invalidates the token, interrupts requests, disconnects
@@ -139,6 +140,31 @@ agent's current tab and also offers pinning and a grid of all tabs.
   Interrupted cleanup is retried, including on restart. This is filesystem
   deletion. External backups, storage snapshots and data already sent to
   clients or websites have their own retention policies.
+
+## Enter a password or other text
+
+Use a standard token with **Allow JavaScript in web pages** unchecked. The
+agent can [request a field](./GUIDE.md#ask-the-operator-to-fill-a-field) on an
+HTTPS page. The dashboard shows **Review input** for that browser. Open it,
+check the site, form destination and field type, then choose **Fill field**
+or **Decline**. Each request expires after five minutes. Only a signed-in
+dashboard user can answer. The first answer closes the request for all viewers.
+
+The live view accepts up to 4096 characters for the requested field. It has
+no general keyboard or mouse control. The gateway forwards the answer through
+a separate same-origin POST to the browser worker. The request status and
+action history omit the answer. Keep request body logging off at the
+ingress. The worker checks the original tab, page, form destination and
+element again before filling. It dispatches input and
+change events without submitting the form.
+
+**Only enter passwords on trusted sites and for trusted agents.** The site
+can read the input and may immediately act on it. Use a password field. Other
+text can appear in screenshots, snapshots and live views. The agent cannot
+read the page through actions while the original password field remains
+populated, but it can click or press Enter to submit. This protection cannot
+prevent a website from copying or displaying the value elsewhere, including
+in URLs. After sign-in the agent can use the authenticated session.
 
 ## REST management API
 
@@ -150,7 +176,7 @@ mint tokens, reset profiles and permanently delete them.
 |---|---|---|
 | GET | /management/tokens | 200 with capacity, concurrent browser limit and tokens |
 | POST | /management/tokens | 201 with id, name, createdAt, evaluate and the one-time token |
-| GET | /management/tokens/{id} | 200 with metadata and status |
+| GET | /management/tokens/{id} | 200 with metadata, status and inputPending |
 | POST | /management/tokens/{id}/reset | 204 once the old profile is erased |
 | DELETE | /management/tokens/{id} | 204 once revoked and erased |
 
@@ -254,6 +280,7 @@ it in the docs. See [AGENTS.md](./AGENTS.md) for the release procedure.
 
 | version | date | changes |
 |---------|------------|---------|
+| v13 | 2026-12-30 | Standard agents can request input for an HTTPS form field. Operators can fill or decline in the live viewer. The agent receives a status, and page reads pause while a supplied password remains in the field. |
 | v12 | 2026-12-26 | Fixed Landlock mode shutdown on runtimes that restrict process signals. Token revocation now closes Chrome and releases its display even during startup. |
 | v11 | 2026-12-26 | Added opt-in `BROWSER_ISOLATION=landlock` for Linux runtimes that prohibit user namespaces. It requires Landlock ABI 6 and disables Chrome's native sandbox. The default namespace mode is unchanged. |
 | v10 | 2026-12-26 | Removed the bundled Kubernetes manifest. The single-container runtime and deployment requirements are unchanged. |

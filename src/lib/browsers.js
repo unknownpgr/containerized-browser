@@ -155,6 +155,7 @@ async function start(record) {
       if (['display','chrome','controller','socket'].includes(m.failed)) console.error('Browser startup failed during', m.failed);
       if (m.ready) { clearTimeout(timer); resolve(); }
       if ('watching' in m) engine.watching = m.watching;
+      if ('inputPending' in m) engine.inputPending = m.inputPending;
       engine.last = Date.now();
     });
     engine.done.then(() => {
@@ -166,7 +167,8 @@ async function start(record) {
   if (!active(record)) fail(403, 'Inactive token');
 }
 
-async function agentCall(record, method, path, body, filename) {
+async function browserCall(record, method, path, body, filename) {
+  if (path === '/input' && !engines.get(record.id)?.inputPending) fail(409, 'No pending input request');
   if (busy.has(record.id)) fail(409, 'Browser busy');
   busy.add(record.id);
   try {
@@ -221,8 +223,9 @@ async function change(record, pending, disconnect) {
 
 function metadata({ id, name, evaluate, createdAt }) { return { id, name, evaluate, createdAt }; }
 async function describe(record) {
-  const status = record.pending || (engines.has(record.id) ? 'running' : 'idle');
-  return { ...metadata(record), status };
+  const engine = engines.get(record.id);
+  const status = record.pending || (engine ? 'running' : 'idle');
+  return { ...metadata(record), status, inputPending: !!engine?.inputPending };
 }
 function authenticate(token) {
   if (!/^cb_[a-zA-Z0-9_-]{43}$/.test(token)) return;
@@ -249,7 +252,7 @@ async function init() {
 
   setInterval(() => {
     for (const [key, e] of engines) {
-      if (e.stopping || e.watching || busy.has(key) || Date.now() - e.last < idle * 1000) continue;
+      if (e.stopping || e.watching || e.inputPending || busy.has(key) || Date.now() - e.last < idle * 1000) continue;
       const record = records.get(key);
       if (active(record)) stop(record, false).catch(() => console.error('Idle cleanup failed'));
     }
@@ -264,4 +267,4 @@ async function shutdown() {
   shuttingDown = true;
   await Promise.all([...records.values()].map(record => stop(record, false)));
 }
-module.exports = { count, parallel, shutdown, init, records, active, socketPath, start, agentCall, create, describe, change, authenticate };
+module.exports = { count, parallel, shutdown, init, records, active, socketPath, start, browserCall, create, describe, change, authenticate };

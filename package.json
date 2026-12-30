@@ -1,7 +1,7 @@
 {
   "name": "containerized-browser",
   "version": "0.1.0",
-  "description": "Desktop Google Chrome on a virtual screen in a container: Playwright (Patchright) drives it over CDP, users watch live via a read-only web UI (CDP screencast).",
+  "description": "Containerized desktop Chrome with Patchright automation, live viewing and operator input requests.",
   "private": true,
   "type": "commonjs",
   "scripts": {

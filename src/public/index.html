@@ -35,13 +35,13 @@ nav{gap:6px;font-size:12px}.title{margin:24px 0 16px;flex-wrap:wrap}h1{font-size
 <div class="title"><div><h1>Browsers</h1><p id="summary">Connecting…</p></div><button class="primary" id="new">+ New agent token</button></div>
 <p id="error" role="alert"></p>
 <section id="list" aria-label="Agent browsers"></section>
-<footer>Each token controls one browser. Live views are read-only. <a href="/guide" target="_blank" rel="noopener">Agent guide ↗</a></footer>
+<footer>Open a live view to watch a browser or answer an input request. <a href="/guide" target="_blank" rel="noopener">Agent guide ↗</a></footer>
 </main>
 <dialog id="create"><form id="form">
 <h2>New agent token</h2>
 <label>Browser name<input type="text" id="name" placeholder="Research" maxlength="64" required autofocus></label>
 <label><input type="checkbox" id="evaluate"> Allow JavaScript in web pages</label>
-<p>Page scripts can read and change data in signed-in websites.</p>
+<p>Page scripts can read and change data in signed-in websites. Enabling this option disables operator input requests.</p>
 <div class="buttons"><button type="button" id="cancel">Cancel</button><button class="primary" id="issue">Create token</button></div>
 </form></dialog>
 <dialog id="issued"><h2>Save your agent token</h2><p>Copy it now. You won't be able to see it again.</p>
@@ -90,7 +90,7 @@ async function refresh() {
       (t.evaluate ? ' · Page JavaScript enabled' : ' · Standard actions')));
     const actions = el('div', '', 'buttons');
     if (['running','idle'].includes(t.status)) {
-      const view = el('a','View');
+      const view = t.inputPending ? el('a','Review input','primary') : el('a','View');
       view.href = '/view/' + t.id;
       view.target = '_blank';
       view.rel = 'noopener';

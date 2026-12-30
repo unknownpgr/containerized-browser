@@ -63,6 +63,22 @@ async function test() {
   await actions(A,{action:'screenshot',path:'/tmp/file'},400);
   await actions(A,{action:'__proto__'},400);
   await actions(A,{action:'goto',url:'file:///etc/hosts'},400);
+  const request = { action: 'requestInput', selector: '#password' };
+  await actions(A,request,403);
+  await actions(B,{...request, value:'bad'},400);
+  await actions(B,[request,{action:'click',selector:'#submit'}],400);
+  const replyPath = '/view/' + second.id + '/input';
+  const reply = { id: 'unknown', value: 'operator-only' };
+  const headers = { origin: base, 'content-type': 'application/json' };
+  for (const credential of [B, A, manager, {...human,...B}])
+    await api(403,'POST',replyPath,{...headers,...credential},reply);
+  await api(401,'POST',replyPath,headers,reply);
+  await api(403,'POST',replyPath,human,reply);
+  await api(403,'POST',replyPath,{...headers,...human,origin:'https://invalid.example'},reply);
+  await api(400,'POST',replyPath,{...headers,...human},{...reply,selector:'#other'});
+  await api(409,'POST',replyPath,{...headers,...human},reply);
+  await api(404,'POST','/input',B,reply);
+  assert.equal((await get(management + '/' + second.id,human)).status,'idle');
   console.log('PASS separate authentication, permissions and input validation');
 
   const [a,b] = await Promise.all([
@@ -78,6 +94,8 @@ async function test() {
   assert.equal(a[3],'Sample');
   assert.equal(a[4].id,'i');
   assert.equal(b[0],'');
+  await actions(B,request,422); // about:blank cannot receive operator input
+  await actions(B,{action:'inputStatus',id:'unknown'},404);
   assert.equal((await get('/files/' + a[5].fileId,A))[0],137);
   assert.equal((await get('/files/' + a[6].fileId,A)).slice(0,4).toString(),'%PDF');
   await get('/files/' + a[5].fileId,B,404);

@@ -15,7 +15,7 @@ directory and a writable named volume. Keep the credentials in the operator's
 environment. Use a secret manager to retain them.
 
 ~~~bash
-IMAGE=unknownpgr/containerized-browser:v12
+IMAGE=unknownpgr/containerized-browser:v13
 docker pull "$IMAGE"
 docker run --rm "$IMAGE" cat /app/src/lib/chrome-seccomp.json > chrome-seccomp.json
 export AUTH_PASSWORD="$(openssl rand -hex 24)"
@@ -33,7 +33,9 @@ the [deployment requirements](./README.md#kubernetes).
 
 Open http://127.0.0.1:8080/ and sign in with the dashboard password. Create
 an agent token, name the browser, and only enable page JavaScript if needed.
-The token is shown once. Use **View** to watch that browser. **Revoke**
+The token is shown once. Leave page JavaScript disabled if the agent will
+request input. Use **View** to watch that browser or **Review input** to
+fill a requested field without sending the value through chat. **Revoke**
 disconnects it and erases its profile and history.
 
 ## Agent handoff

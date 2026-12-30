@@ -104,6 +104,30 @@
   #state { min-width: 3.4em; }
   .ver { color: var(--muted); }
   .ver:empty { display: none; }
+
+  #request, #notice { position: fixed; top: 12px; right: 12px; width: min(360px, calc(100% - 24px));
+    max-height: calc(100% - 76px); overflow: auto; overflow-wrap: anywhere; padding: 16px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow); }
+  #request header, #request footer { display: flex; align-items: center; gap: 8px; }
+  #request header { justify-content: space-between; }
+  #request footer { justify-content: flex-end; margin-top: 12px; }
+  #request h2 { font-size: 14px; margin: 0; }
+  #request button { padding: 7px 12px; border-radius: 6px; background: var(--pressed); font-weight: 500; }
+  #request #send { background: #2358d6; color: white; }
+  #request button:disabled { opacity: .5; cursor: default; }
+  #request #review { color: var(--accent); background: var(--accent-soft); }
+  #site { display: block; margin: 10px 0 4px; font-size: 16px; }
+  #field, #warning, #destination { margin: 4px 0; }
+  #field { max-height: 4.4em; overflow: auto; }
+  #request label { display: block; margin: 14px 0 5px; font-weight: 600; }
+  #request input, #request textarea { background: transparent; color: inherit; font: inherit; font-size: 16px;
+    width: 100%; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 6px; }
+  #request :is(input,textarea):focus { outline: 2px solid var(--accent); }
+  #warning, #expires { color: var(--muted); font-size: 12px; }
+  #requestError, #destination { color: var(--bad); }
+  @media (max-width: 680px) {
+    #request, #notice { top: auto; bottom: 64px; }
+  }
 </style>
 </head>
 <body>
@@ -114,6 +138,25 @@
     </div>
     <div id="grid" hidden></div>
   </main>
+  <aside id="request" hidden aria-labelledby="heading">
+    <header><h2 id="heading">Input requested</h2><span id="expires"></span></header>
+    <strong id="site" dir="ltr"></strong>
+    <p id="destination" dir="ltr" hidden></p>
+    <p id="field" dir="auto"></p>
+    <div id="entry">
+      <label id="kind" for="value"></label>
+      <input id="value" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="4096" />
+      <textarea id="multiline" autocomplete="off" spellcheck="false" maxlength="4096" rows="4" hidden></textarea>
+      <p id="warning"></p>
+    </div>
+    <div id="requestError" role="alert"></div>
+    <footer>
+      <button id="decline">Decline</button>
+      <button id="review">View requested tab</button>
+      <button id="send">Fill field</button>
+    </footer>
+  </aside>
+  <div role="status" id="notice" hidden></div>
   <div id="panel">
     <a href="/" style="padding:0 8px;color:var(--accent);text-decoration:none">Browsers</a>
     <nav id="tabs" aria-label="open tabs"></nav>
@@ -138,8 +181,7 @@
   const tabsEl = $('tabs'), urlEl = $('urltext');
   const single = $('single'), img = $('screen'), empty = $('empty'), grid = $('grid');
 
-  // Read-only: choosing a tab here only changes what THIS viewer watches; it never
-  // touches the agent's `page`.
+  // Choosing a tab only changes what this viewer watches.
   let tabs = [];             // [{ id, title, url }] from the hub, in open order
   let agent = null;          // tab id the agent's `page` points at
   let mode = 'follow';       // 'follow' | 'pin' | 'all'
@@ -246,6 +288,7 @@
   }
 
   function render() {
+    renderRequest();
     followBtn.setAttribute('aria-pressed', String(mode === 'follow'));
     allBtn.setAttribute('aria-pressed', String(mode === 'all'));
     renderTabs();
@@ -284,6 +327,88 @@
 
   const id = location.pathname.split('/').pop();
   const info = '/management/tokens/' + id;
+
+  // Only the operator's explicit reply goes to the worker. Tab changes,
+  // reconnects and replacement requests must never carry over a draft.
+  let prompt = null, pendingReply = null, noticeTimer;
+  function notice(message) {
+    clearTimeout(noticeTimer);
+    $('notice').textContent = message;
+    $('notice').hidden = !message;
+    noticeTimer = setTimeout(() => { $('notice').hidden = true; }, 6000);
+  }
+  function control() { return prompt.type === 'textarea' ? $('multiline') : $('value'); }
+  function renderRequest() {
+    if (!prompt) return;
+    const viewing = promptedTabVisible();
+    $('entry').hidden = $('send').hidden = !viewing;
+    $('review').hidden = viewing;
+    if (!viewing) control().value = '';
+    const busy = pendingReply === prompt;
+    control().disabled = $('decline').disabled = busy;
+    $('send').disabled = busy || !control().value;
+  }
+  function promptedTabVisible() {
+    return shownId() === prompt.tab && tabs.some(t => t.id === prompt.tab);
+  }
+  function onInput(next) {
+    $('value').value = $('multiline').value = '';
+    if (prompt && !next && pendingReply !== prompt) notice('Input request closed.');
+    prompt = next;
+    $('request').hidden = !prompt;
+    if (!prompt) return;
+    notice('');
+    $('site').textContent = prompt.origin;
+    const warnings = [];
+    if (prompt.formOrigin && prompt.formOrigin !== prompt.origin) warnings.push('Form action points to ' + prompt.formOrigin + '.');
+    if (prompt.passwordInUrl) warnings.push('This form uses GET by default. Submitting it could expose the password in the URL.');
+    $('destination').hidden = !warnings.length;
+    $('destination').textContent = warnings.join(' ');
+    $('expires').textContent = 'Until ' + new Date(prompt.expiresAt).toLocaleTimeString();
+    const secret = prompt.type === 'password';
+    $('value').type = secret ? 'password' : 'text';
+    $('value').autocomplete = secret ? 'new-password' : 'off';
+    $('value').hidden = prompt.type === 'textarea';
+    $('multiline').hidden = !$('value').hidden;
+    $('kind').htmlFor = control().id;
+    const kind = { password: 'Password', email: 'Email address', tel: 'Phone number',
+      search: 'Search query', url: 'URL', textarea: 'Multiline text', text: 'Text' }[prompt.type];
+    $('kind').textContent = kind;
+    $('field').textContent = prompt.label.toLowerCase() === kind.toLowerCase() ? '' : prompt.label;
+    $('warning').textContent = secret
+      ? 'Check the site before filling. Its scripts can read your password. The agent can submit the form.'
+      : 'The agent and other viewers may see this text. Never enter a password here.';
+    $('requestError').textContent = '';
+    renderRequest();
+  }
+  async function reply(cancel) {
+    if (!prompt || pendingReply === prompt || (!cancel && (!promptedTabVisible() || !control().value))) return;
+    const current = pendingReply = prompt;
+    const body = JSON.stringify(cancel ? { id: current.id, cancel: true } : { id: current.id, value: control().value });
+    control().value = '';
+    renderRequest();
+    try {
+      const r = await fetch(location.pathname + '/input', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body, redirect: 'error'
+      });
+      if (!r.ok) throw Error();
+      const { status } = await r.json();
+      if (prompt === current) onInput(null);
+      if (!prompt) notice(status === 'filled' ? 'Field filled.' : status === 'cancelled' ? 'Request declined.'
+        : status === 'stale' ? 'Field changed or could not accept this value.' : 'Could not confirm delivery. Check the page.');
+    } catch {
+      if (prompt === current) $('requestError').textContent = 'Could not confirm delivery. Check the page before retrying.';
+      else if (!prompt) notice('Could not confirm delivery. Check the page.');
+    } finally {
+      if (pendingReply === current) pendingReply = null;
+      renderRequest();
+    }
+  }
+  $('value').oninput = $('multiline').oninput = renderRequest;
+  $('review').onclick = () => setMode('pin', prompt.tab);
+  $('send').onclick = () => reply(false);
+  $('decline').onclick = () => reply(true);
+  addEventListener('pagehide', () => onInput(null));
   async function check() {
     const r = await fetch(info);
     if (r.status === 401 || r.status === 404) { location.replace('/'); return false; }
@@ -302,10 +427,12 @@
       try { msg = JSON.parse(ev.data); } catch { return; }
       if (msg.type === 'frame') onFrame(msg);
       else if (msg.type === 'tabs') onTabs(msg);
+      else if (msg.type === 'input') onInput(msg.prompt);
     };
     const drop = () => {
       live = false; dot.className = 'dot down'; wake();
       stateEl.textContent = 'Reconnecting…';
+      onInput(null);
       onTabs({ tabs: [], agent: null });
       img.removeAttribute('src');
       check().catch(() => true).then(retry => { if (retry) setTimeout(connect, 3000); });

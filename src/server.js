@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 const { WebSocket, WebSocketServer } = require('ws');
 const browsers = require('./lib/browsers');
 const { MAX_FILE, FILE_PATH, validate } = require('./lib/actions');
+const { validateReply } = require('./lib/input');
 const { read, parse, fail, json, error } = require('./lib/http');
 
 const VERSION = process.env.CB_VERSION || 'dev';
@@ -109,6 +110,22 @@ async function handle(req, res) {
     return html(res, 'view');
   }
   if (route === 'GET /version' && (sid || manager || agent)) return json(res, 200, { version: VERSION });
+  const input = /^POST \/view\/([a-f0-9]{32})\/input$/.exec(route);
+  if (input) {
+    // Only the signed-in, same-origin viewer can answer. Never proxy a
+    // viewer-supplied selector, action or path to the browser.
+    if (!sid) fail(agent || manager ? 403 : 401, 'Dashboard sign-in required');
+    if (!req.headers.origin || req.headers['content-type'] !== 'application/json')
+      fail(403, 'Same-origin JSON required');
+    limit('input:' + sid, 60);
+    const record = browsers.records.get(input[1]);
+    if (!browsers.active(record)) fail(404, 'Unknown browser');
+    const data = await read(req);
+    validateReply(parse(data));
+    if (!user(req)) fail(401, 'Session expired');
+    const result = await browsers.browserCall(record, 'POST', '/input', data);
+    return json(res, result.status, parse(result.bytes));
+  }
   const match = /^\/management\/tokens(?:\/([a-f0-9]{32})(\/reset)?)?$/.exec(path);
   if (match) {
     if (!manager && !sid) fail(agent ? 403 : 401, 'Management credentials required');
@@ -155,7 +172,7 @@ async function handle(req, res) {
     try { data = await read(req, MAX_FILE); } finally { uploads.delete(agent.id); }
   }
   if (!browsers.active(agent)) fail(403, 'Inactive token');
-  const result = await browsers.agentCall(agent, req.method, path, data, filename);
+  const result = await browsers.browserCall(agent, req.method, path, data, filename);
   if (result.type === 'application/json') res.setHeader('Content-Type', result.type);
   else {
     res.setHeader('Content-Disposition', 'attachment');

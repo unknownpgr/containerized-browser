@@ -8,6 +8,7 @@ const schema = {
   goto: 'url', reload: '', back: '', forward: '', title: '', url: '',
   click: 'selector', hover: 'selector', drag: 'selector target', scroll: 'x y',
   type: 'selector value', fill: 'selector value', press: 'key selector?', select: 'selector value',
+  requestInput: 'selector', inputStatus: 'id', cancelInput: 'id',
   text: 'selector', html: 'selector?', attributes: 'selector', exists: 'selector',
   snapshot: 'selector?', waitForSelector: 'selector', waitForURL: 'url', wait: 'ms',
   openTab: 'url?', closeTab: '', switchTab: 'id', listTabs: '',
@@ -17,11 +18,15 @@ const schema = {
 
 function validate(batch, evaluate) {
   if (!Array.isArray(batch) || batch.length < 1 || batch.length > 32) fail(400, 'Expected 1–32 actions');
-  for (const item of batch) {
+  for (const [index, item] of batch.entries()) {
     if (!item || typeof item.action !== 'string' || !Object.hasOwn(schema, item.action))
       fail(400, 'Unknown action');
     const { action } = item;
     if (action === 'evaluate' && !evaluate) fail(403, 'Page JavaScript disabled for this token');
+    if (action === 'requestInput') {
+      if (evaluate) fail(403, 'Operator input requires a token with page JavaScript disabled');
+      if (index !== batch.length - 1) fail(400, 'requestInput must end the batch');
+    }
     const fields = schema[action].split(' ').filter(Boolean);
     for (const key of Object.keys(item)) {
       if (key !== 'action' && !fields.includes(key) && !fields.includes(key + '?')) fail(400, 'Unexpected field');
@@ -52,7 +57,7 @@ function redacted(item) {
   return copy;
 }
 
-function createActions({ getPage, pages, choose, idOf }) {
+function createActions({ getPage, pages, choose, idOf, input }) {
   const files = new Map(), traffic = [];
   const history = process.env.PROFILE + '/history.json';
   const steps = fs.existsSync(history) ? JSON.parse(fs.readFileSync(history)) : [];
@@ -79,6 +84,9 @@ function createActions({ getPage, pages, choose, idOf }) {
   }
 
   async function run(a) {
+    if (a.action === 'inputStatus') return input.status(a.id);
+    if (a.action === 'cancelInput') return input.cancel(a.id);
+    await input.check(a);
     const page = await getPage();
     const el = page.locator(a.selector || 'body');
     const nav = { waitUntil: 'domcontentloaded', timeout: 18000 };
@@ -95,6 +103,7 @@ function createActions({ getPage, pages, choose, idOf }) {
       case 'scroll': return page.mouse.wheel(a.x, a.y);
       case 'type': return el.pressSequentially(a.value);
       case 'fill': return el.fill(a.value);
+      case 'requestInput': return input.request(page, el);
       case 'press': return a.selector ? el.press(a.key) : page.keyboard.press(a.key);
       case 'select': return el.selectOption({ value: a.value });
       case 'text': return el.innerText();
@@ -152,6 +161,7 @@ function createActions({ getPage, pages, choose, idOf }) {
 
   async function handle(req, res) {
     const route = req.method + ' ' + req.url;
+    if (route === 'POST /input') return json(res, 200, await input.reply(parse(await read(req))));
     if (route === 'GET /session') return json(res, 200, { steps });
     if (route === 'POST /session/reset') { steps.length = 0; save(); return json(res, 200, { ok: true }); }
     if (route === 'POST /files') {
@@ -183,6 +193,7 @@ function createActions({ getPage, pages, choose, idOf }) {
         size += Buffer.byteLength(JSON.stringify(result));
         if (size > 2 * 1024 * 1024) fail(413, 'Result too large');
         results.push(result);
+        if (item.action === 'inputStatus') continue;
         steps.push({ ts: Date.now(), ...redacted(item) });
         if (steps.length > 250) steps.shift();
         save();

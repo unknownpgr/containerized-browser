@@ -4,6 +4,8 @@ Use the service URL and **one agent token** supplied through your secret store.
 Your token selects one persistent Chrome profile. Keep it out of logs, websites,
 screenshots, source files, URLs and chat. Never request the dashboard password
 or management key. The operator can watch the browser in the dashboard.
+For a website password, ask the operator to fill the field in the viewer
+using `requestInput`. Never ask them to paste it into chat.
 
 ## First request
 
@@ -50,6 +52,9 @@ Optional fields have a question mark in the table.
 | drag | selector, target (destination selector) |
 | scroll | x, y in pixels, integers up to 100000 in magnitude |
 | fill, type | selector, value. Fill replaces the content. Type sends successive keys. |
+| requestInput | selector of one editable field. Must end the batch. Returns a pending request for the operator. |
+| inputStatus | id from requestInput. Returns the request status without the value. |
+| cancelInput | id of the pending request. Dismisses it without filling the field. |
 | press | key, selector? (otherwise focused element), e.g. Enter or Control+A |
 | select | selector, value for a select option |
 | exists | selector, returns whether there is a match |
@@ -74,6 +79,45 @@ New tabs become current. There are at most 12 tabs. Most strings have a 4096
 character limit, expressions 32768. Results are limited to 2 MiB per batch.
 Typical action timeout is 10 seconds, navigation 18 seconds. A 35-second batch
 watchdog terminates a stuck browser. Split long work across requests.
+
+### Ask the operator to fill a field
+
+Use a standard token with `evaluate` disabled. Pick a visible, editable
+`input` (text, email, tel, search, url or password) or `textarea` in the main
+HTTPS document. The form action must also use HTTPS. For passwords, use a
+password field. Fill other fields first and locate the submit button before
+requesting a password.
+
+~~~json
+{"action":"requestInput","selector":"input[type=password]"}
+~~~
+
+The result includes `id`, `status` (`pending`), `expiresAt` (Unix milliseconds)
+and `viewPath`. Direct the operator to **Review input** in the dashboard or
+give them the viewer path on their dashboard origin. Ask them to verify the
+site and field. Keep the token out of the link. The viewer fills one field
+without clicking submit. The site can react immediately to the input.
+
+While waiting, the only allowed actions are `inputStatus` and `cancelInput`.
+Check every few seconds, substituting the returned request ID.
+
+~~~json
+{"action":"inputStatus","id":"<request-id>"}
+~~~
+
+- **filled** means delivery succeeded. Continue only with authorized steps.
+  While the password field remains populated, the allowed page actions are
+  `click`, `press` with Enter, `fill` with an empty string and `closeTab`.
+  For example, send `{"action":"press","selector":"input[type=password]","key":"Enter"}`
+  if the operator wants you to submit. Page reads resume when the field
+  is cleared, removed or its document is replaced.
+- **cancelled**, **expired** (five minutes) or **stale** (the target changed
+  or rejected the value) ends the request. Respect a decline. **failed** means
+  delivery is uncertain. Check with the operator before trying again.
+
+Each browser keeps only the latest request in memory. An older ID or a
+browser restart gives 404. Ordinary text may be visible in the page, including
+in snapshots and screenshots. Avoid collecting sensitive page data.
 
 ### Optional page JavaScript
 
@@ -111,7 +155,8 @@ are temporary. Persistent site data and the action history survive idle shutdown
 
 ## Review and automate
 
-GET /session returns the last 250 successful steps with timestamps. POST
+GET /session returns the last 250 recorded steps with timestamps. Input status
+polls and operator replies are never recorded. POST
 /session/reset clears only this recording. The server masks typed values,
 keys, file references and expressions, and removes URL query strings and
 fragments. Paths, selectors and page contents may still contain sensitive data.
@@ -146,7 +191,7 @@ actions([{action:'goto',url:'https://example.com/'},{action:'title'}])
 | 401 | The token is missing, invalid or revoked. Request a new token from the operator. |
 | 403 | Wrong credential or permission. Page JavaScript is opt-in. |
 | 404 | Check the endpoint, file or tab ID. |
-| 409 | Finish the previous call or retry after the browser finishes stopping. |
+| 409 | Check for pending operator input or a populated password field. Otherwise finish the previous call or wait for browser shutdown. |
 | 413 | Reduce the request, result or file size. |
 | 422 | Inspect the page state and the failing action. Private networks and nonstandard ports are blocked. |
 | 429 | Wait for capacity or rate limits. The default agent limit is 120 requests per minute. |

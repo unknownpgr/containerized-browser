@@ -24,3 +24,9 @@ for _ in $(seq 30); do
 done
 docker logs "$name" 2>&1 | grep -qx "VERSION=$tag" || { docker logs "$name"; exit 1; }
 timeout 120 docker exec -i "$name" node - < test/smoke.js
+
+# Run the page-side input tests once per image with a synthetic HTTPS site.
+if [[ "$mode" = namespace ]]; then
+  timeout 45 docker run --rm --init --network none --cap-drop ALL --read-only \
+    --tmpfs /tmp:size=512m -e HOME=/tmp -i "$image" node - < test/input.js
+fi

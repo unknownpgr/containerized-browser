@@ -1,9 +1,10 @@
 # Working on this repo
 
 containerized-browser runs in one container. The Node gateway
-(`src/server.js`) exposes a dashboard (`src/public/index.html`), a read-only viewer
-(`src/public/view.html`), token management, `/actions`, `/files`, `/session` and the
-manual at `/guide` (`GUIDE.md`). Each agent token owns one profile. The gateway
+(`src/server.js`) exposes a dashboard (`src/public/index.html`), a live viewer
+with operator input requests (`src/public/view.html`), token management,
+`/actions`, `/files`, `/session` and the manual at `/guide` (`GUIDE.md`).
+Each agent token owns one profile. The gateway
 starts desktop Chrome, Xvfb and Patchright in a per-token process
 (`src/browser.js`). See README.md for the design and Kubernetes requirements.
 
